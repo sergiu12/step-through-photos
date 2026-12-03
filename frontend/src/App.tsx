@@ -93,14 +93,17 @@ export function App() {
   const handlePinChange = async (photoId: string, pin: SubjectPin) => {
     if (!project) return;
     setError(null);
-    // Optimistic UI update
-    setProject({
-      ...project,
-      photos: project.photos.map((p) => (p.id === photoId ? { ...p, pin } : p)),
-    });
+    // Functional optimistic update so rapid clicks across photos never clobber each other
+    setProject((prev) =>
+      prev
+        ? {
+            ...prev,
+            photos: prev.photos.map((p) => (p.id === photoId ? { ...p, pin } : p)),
+          }
+        : prev
+    );
     try {
-      const updated = await updateProject(project.id, { pins: { [photoId]: pin } });
-      setProject(updated);
+      await updateProject(project.id, { pins: { [photoId]: pin } });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save pin");
     }
@@ -129,10 +132,9 @@ export function App() {
 
   const handleChangeConfig = async (nextConfig: GenerationConfig) => {
     if (!project) return;
-    setProject({ ...project, config: nextConfig });
+    setProject((prev) => (prev ? { ...prev, config: nextConfig } : prev));
     try {
-      const updated = await updateProject(project.id, { config: nextConfig });
-      setProject(updated);
+      await updateProject(project.id, { config: nextConfig });
     } catch {
       // Ignore transient debounce errors
     }

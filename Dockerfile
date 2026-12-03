@@ -31,4 +31,4 @@ RUN uv sync --no-dev
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "uv run uvicorn backend.server:app --host 0.0.0.0 --port ${PORT:-8080} --timeout-keep-alive 300"]
+CMD ["sh", "-c", ".venv/bin/uvicorn backend.server:app --host 0.0.0.0 --port ${PORT:-8080} --timeout-keep-alive 300"]

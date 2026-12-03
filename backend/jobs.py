@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import uuid
 from collections import defaultdict
 
@@ -34,6 +35,7 @@ class JobManager:
         self.storage = storage or create_storage(self.settings)
         self._subscribers: dict[str, set[asyncio.Queue[str]]] = defaultdict(set)
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._locks: dict[str, threading.Lock] = defaultdict(threading.Lock)
 
     def _state_key(self, project_id: str) -> str:
         return f"projects/{project_id}/state.json"
@@ -88,33 +90,34 @@ class JobManager:
         pins: dict[str, SubjectPin | None] | None = None,
         config: GenerationConfig | None = None,
     ) -> ProjectState:
-        project = self.get_project(project_id)
-        by_id = {p.id: p for p in project.photos}
+        with self._locks[project_id]:
+            project = self.get_project(project_id)
+            by_id = {p.id: p for p in project.photos}
 
-        if order is not None:
-            reordered: list[PhotoItem] = []
-            for pid in order:
-                if pid in by_id:
-                    reordered.append(by_id[pid])
-            # Append any photos not listed in `order` defensively
-            seen = {p.id for p in reordered}
-            for p in project.photos:
-                if p.id not in seen:
-                    reordered.append(p)
-            for idx, p in enumerate(reordered):
-                p.order_index = idx
-            project.photos = reordered
+            if order is not None:
+                reordered: list[PhotoItem] = []
+                for pid in order:
+                    if pid in by_id:
+                        reordered.append(by_id[pid])
+                # Append any photos not listed in `order` defensively
+                seen = {p.id for p in reordered}
+                for p in project.photos:
+                    if p.id not in seen:
+                        reordered.append(p)
+                for idx, p in enumerate(reordered):
+                    p.order_index = idx
+                project.photos = reordered
 
-        if pins is not None:
-            for pid, pin in pins.items():
-                if pid in by_id:
-                    by_id[pid].pin = pin
+            if pins is not None:
+                for pid, pin in pins.items():
+                    if pid in by_id:
+                        by_id[pid].pin = pin
 
-        if config is not None:
-            project.config = config
+            if config is not None:
+                project.config = config
 
-        self.save_project(project)
-        return project
+            self.save_project(project)
+            return project
 
     def subscribe(self, project_id: str) -> asyncio.Queue[str]:
         q: asyncio.Queue[str] = asyncio.Queue()
