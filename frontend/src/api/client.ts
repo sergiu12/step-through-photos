@@ -1,0 +1,167 @@
+export type AspectRatio = "16:9" | "9:16";
+export type NanoBananaMode = "auto" | "pro";
+
+export interface SubjectPin {
+  x: number;
+  y: number;
+}
+
+export interface PhotoItem {
+  id: string;
+  filename: string;
+  storage_key: string;
+  width: number;
+  height: number;
+  order_index: number;
+  pin: SubjectPin | null;
+  prepared_storage_key?: string | null;
+  prepared_model_used?: string | null;
+}
+
+export interface PairProgress {
+  pair_index: number;
+  origin_photo_id: string;
+  target_photo_id: string;
+  status: "queued" | "framing" | "generating" | "qa_checking" | "retrying" | "ready" | "failed";
+  nano_banana_model?: string | null;
+  omni_model?: string | null;
+  clip_storage_key?: string | null;
+  duration_sec?: number | null;
+  qa_passed?: boolean | null;
+  qa_notes?: string | null;
+  error?: string | null;
+}
+
+export interface GenerationConfig {
+  subject_name: string;
+  aspect_ratio: AspectRatio;
+  clip_duration_sec: number;
+  nano_banana_mode: NanoBananaMode;
+  style_prompt: string;
+  enable_visual_qa: boolean;
+}
+
+export interface ProjectState {
+  id: string;
+  status:
+    | "draft"
+    | "analyzing"
+    | "directing"
+    | "preparing_frames"
+    | "generating_clips"
+    | "qa_checking"
+    | "stitching"
+    | "completed"
+    | "failed";
+  config: GenerationConfig;
+  photos: PhotoItem[];
+  subject_profile?: {
+    subject_name: string;
+    identity_summary: string;
+  } | null;
+  pairs: PairProgress[];
+  final_video_key?: string | null;
+  final_duration_sec?: number | null;
+  error?: string | null;
+  activity_log: string[];
+}
+
+export function mediaUrl(projectId: string, storageKey: string): string {
+  const prefix = `projects/${projectId}/`;
+  const rel = storageKey.startsWith(prefix) ? storageKey.slice(prefix.length) : storageKey;
+  return `/api/projects/${projectId}/media/${rel}`;
+}
+
+export async function createProject(): Promise<ProjectState> {
+  const res = await fetch("/api/projects", { method: "POST" });
+  if (!res.ok) throw new Error(`Failed to create project (${res.status})`);
+  return res.json();
+}
+
+export async function uploadPhotos(projectId: string, files: File[]): Promise<ProjectState> {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file);
+  }
+  const res = await fetch(`/api/projects/${projectId}/photos`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || "Upload failed");
+  }
+  const data = await res.json();
+  return data.project;
+}
+
+export async function deletePhoto(projectId: string, photoId: string): Promise<ProjectState> {
+  const res = await fetch(`/api/projects/${projectId}/photos/${photoId}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error("Failed to remove photo");
+  return res.json();
+}
+
+export async function updateProject(
+  projectId: string,
+  payload: {
+    order?: string[];
+    pins?: Record<string, SubjectPin | null>;
+    config?: GenerationConfig;
+  }
+): Promise<ProjectState> {
+  const res = await fetch(`/api/projects/${projectId}/photos`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error("Failed to update project");
+  return res.json();
+}
+
+export async function startGeneration(projectId: string): Promise<ProjectState> {
+  const res = await fetch(`/api/projects/${projectId}/generate`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || "Failed to start generation");
+  }
+  return res.json();
+}
+
+export async function regeneratePair(
+  projectId: string,
+  pairIndex: number,
+  extraDirection = ""
+): Promise<ProjectState> {
+  const res = await fetch(`/api/projects/${projectId}/pairs/${pairIndex}/regenerate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ extra_direction: extraDirection }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || "Failed to regenerate pair");
+  }
+  return res.json();
+}
+
+export function subscribeToProject(
+  projectId: string,
+  onState: (project: ProjectState, message: string) => void
+): () => void {
+  const es = new EventSource(`/api/projects/${projectId}/events`);
+  es.onmessage = (event) => {
+    try {
+      const parsed = JSON.parse(event.data);
+      if (parsed.project) {
+        onState(parsed.project, parsed.message || "");
+      }
+    } catch {
+      // Ignore keepalive or malformed frames
+    }
+  };
+  return () => es.close();
+}

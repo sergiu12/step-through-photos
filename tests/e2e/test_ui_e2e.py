@@ -1,0 +1,111 @@
+"""Playwright browser end-to-end UI QA using the 4 realistic life-event photos of Daniel.
+
+Usage:
+  # Local server (mocked or live):
+  BASE_URL=http://localhost:8080 uv run pytest tests/e2e/test_ui_e2e.py -v -s
+
+  # Deployed Cloud Run with IAP:
+  BASE_URL=https://<service-url> IAP_ID_TOKEN=<token> uv run pytest tests/e2e/test_ui_e2e.py -v -s
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+
+@pytest.mark.e2e
+def test_ui_end_to_end_journey(qa_photos):
+    base_url = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
+    iap_token = os.getenv("IAP_ID_TOKEN")
+    run_generate = os.getenv("E2E_RUN_GENERATE", "1") == "1"
+
+    extra_headers = {"Authorization": f"Bearer {iap_token}"} if iap_token else {}
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            viewport={"width": 1440, "height": 960},
+            extra_http_headers=extra_headers,
+        )
+        page = context.new_page()
+        page.on(
+            "console",
+            lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+        )
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+        # 1. Open Studio UI
+        page.goto(base_url, wait_until="networkidle")
+        assert page.get_by_text("Step Through Photos").first.is_visible()
+
+        # 2. Upload all 4 realistic QA photos of Daniel
+        file_paths = [str(item.path) for item in qa_photos]
+        page.get_by_test_id("photo-upload-input").set_input_files(file_paths)
+        page.get_by_test_id("filmstrip-card-3").wait_for(state="visible", timeout=15000)
+
+        # 3. Verify reordering works (move photo 1 right, then move back left)
+        page.get_by_test_id("move-right-0").click()
+        page.wait_for_timeout(300)
+        page.get_by_test_id("move-left-1").click()
+        page.wait_for_timeout(300)
+
+        # 4. Fill subject name
+        page.get_by_test_id("subject-name-input").fill("Daniel")
+
+        # 5. Click directly on Daniel in each of the 4 photos
+        for idx, item in enumerate(qa_photos):
+            page.get_by_test_id(f"filmstrip-card-{idx}").click()
+            canvas = page.get_by_test_id("active-photo-canvas")
+            canvas.wait_for(state="visible")
+            box = canvas.bounding_box()
+            assert box is not None and box["width"] > 50 and box["height"] > 50
+            canvas.click(
+                position={"x": box["width"] * item.pin_x, "y": box["height"] * item.pin_y}
+            )
+            page.get_by_test_id("active-subject-pin").wait_for(state="visible", timeout=5000)
+            assert "Pinned" in page.get_by_test_id(f"pin-badge-{idx}").inner_text()
+
+        # 6. Verify Generate Video button is now enabled
+        gen_btn = page.get_by_test_id("generate-video-btn")
+        assert gen_btn.is_enabled()
+
+        if run_generate:
+            # 7. Trigger parallel generation and wait for final stitched video in Theater
+            gen_btn.click()
+            video = page.get_by_test_id("final-video-player")
+            video.wait_for(state="visible", timeout=420000)
+
+            # 8. Assert the HTML5 <video> element actually loads playable video frames
+            page.wait_for_function(
+                """() => {
+                    const v = document.querySelector('[data-testid="final-video-player"]');
+                    return v && v.readyState >= 2 && v.videoWidth > 0 && v.duration > 0;
+                }""",
+                timeout=30000,
+            )
+            metrics = page.evaluate(
+                """() => {
+                    const v = document.querySelector('[data-testid="final-video-player"]');
+                    return { width: v.videoWidth, height: v.videoHeight, duration: v.duration };
+                }"""
+            )
+            assert metrics["width"] > 0
+            assert metrics["height"] > 0
+            assert metrics["duration"] > 0
+
+            # 9. Verify Download MP4 link responds with 200 video/mp4
+            href = page.get_by_test_id("download-video-link").get_attribute("href")
+            assert href is not None
+            dl_resp = context.request.get(f"{base_url}{href}")
+            assert dl_resp.status == 200
+            assert "video/mp4" in dl_resp.headers.get("content-type", "")
+
+        browser.close()
+
+    assert not console_errors, f"Browser console errors: {console_errors}"
+    assert not page_errors, f"Uncaught page errors: {page_errors}"

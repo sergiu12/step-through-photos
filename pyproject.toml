@@ -1,0 +1,52 @@
+[project]
+name = "step-through-photos"
+version = "0.1.0"
+description = "Open-source web app & Google ADK agent that animates a person across an ordered sequence of photos using Gemini 4, Nano Banana 2.1/Pro, and Omni 1.2."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11,<3.14"
+
+dependencies = [
+    "google-adk[gcp]>=2.14.1,<3.0.0",
+    "google-genai>=1.20.0",
+    "google-cloud-storage>=2.18.0,<4.0.0",
+    "a2a-sdk[http-server]>=1.0,<2",
+    "fastapi>=0.115.8,<1.0.0",
+    "uvicorn[standard]~=0.34.0",
+    "python-multipart>=0.0.20,<1.0.0",
+    "python-dotenv>=1.0.1",
+    "pillow>=11.0.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "httpx>=0.28.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+    "pytest-asyncio>=0.25.0,<2.0.0",
+    "playwright>=1.50.0",
+    "ruff>=0.9.0,<1.0.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+pythonpath = "."
+asyncio_default_fixture_loop_scope = "session"
+markers = [
+    "live: live end-to-end tests that call Vertex AI models",
+    "e2e: Playwright browser end-to-end UI tests",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["step_through_agent", "backend"]
