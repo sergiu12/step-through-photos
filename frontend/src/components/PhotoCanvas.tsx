@@ -1,6 +1,7 @@
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Crosshair, Upload } from "lucide-react";
 import { mediaUrl, PhotoItem, SubjectPin } from "../api/client";
+import { SAMPLE_DRAG_MIME, SamplePhoto } from "./SamplePhotosTray";
 
 interface PhotoCanvasProps {
   projectId: string;
@@ -9,6 +10,7 @@ interface PhotoCanvasProps {
   onSelectIndex: (idx: number) => void;
   onPinChange: (photoId: string, pin: SubjectPin) => void;
   onUploadFiles: (files: File[]) => void;
+  onDropSample: (sample: SamplePhoto) => void;
   isUploading: boolean;
 }
 
@@ -19,10 +21,12 @@ export function PhotoCanvas({
   onSelectIndex,
   onPinChange,
   onUploadFiles,
+  onDropSample,
   isUploading,
 }: PhotoCanvasProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const list = e.target.files;
@@ -32,8 +36,30 @@ export function PhotoCanvas({
     }
   };
 
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!isDragOver) setIsDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsDragOver(false);
+    }
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    setIsDragOver(false);
+    const sampleRaw = e.dataTransfer.getData(SAMPLE_DRAG_MIME);
+    if (sampleRaw) {
+      try {
+        const sample = JSON.parse(sampleRaw) as SamplePhoto;
+        onDropSample(sample);
+        return;
+      } catch {
+        // Fall through to file drop
+      }
+    }
     const files = Array.from(e.dataTransfer.files).filter((f) =>
       f.type.startsWith("image/")
     );
@@ -52,9 +78,15 @@ export function PhotoCanvas({
   if (photos.length === 0) {
     return (
       <div
-        onDragOver={(e) => e.preventDefault()}
+        data-testid="workspace-dropzone"
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className="studio-grid-bg flex min-h-[460px] flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-white/15 bg-[#111115] p-8 text-center transition hover:border-amber-500/40"
+        className={`studio-grid-bg flex min-h-[420px] flex-1 flex-col items-center justify-center rounded-2xl border border-dashed p-8 text-center transition ${
+          isDragOver
+            ? "border-amber-400 bg-amber-500/10 ring-2 ring-amber-400/30"
+            : "border-white/15 bg-[#111115] hover:border-amber-500/40"
+        }`}
       >
         <input
           ref={fileInputRef}
@@ -110,9 +142,15 @@ export function PhotoCanvas({
 
   return (
     <div
-      onDragOver={(e) => e.preventDefault()}
+      data-testid="workspace-dropzone"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#111115]"
+      className={`flex flex-1 flex-col overflow-hidden rounded-2xl border bg-[#111115] transition ${
+        isDragOver
+          ? "border-amber-400 ring-2 ring-amber-400/30"
+          : "border-white/10"
+      }`}
     >
       <input
         ref={fileInputRef}

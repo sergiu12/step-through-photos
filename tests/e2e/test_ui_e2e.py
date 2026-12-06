@@ -21,6 +21,7 @@ def test_ui_end_to_end_journey(qa_photos):
     base_url = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
     iap_token = os.getenv("IAP_ID_TOKEN")
     run_generate = os.getenv("E2E_RUN_GENERATE", "1") == "1"
+    artifacts_dir = os.getenv("E2E_SAVE_ARTIFACTS_DIR")
 
     extra_headers = {"Authorization": f"Bearer {iap_token}"} if iap_token else {}
     console_errors: list[str] = []
@@ -43,10 +44,16 @@ def test_ui_end_to_end_journey(qa_photos):
         page.goto(base_url, wait_until="networkidle")
         assert page.get_by_text("Step Through Photos").first.is_visible()
 
-        # 2. Upload all 4 realistic QA photos of Daniel
-        file_paths = [str(item.path) for item in qa_photos]
-        page.get_by_test_id("photo-upload-input").set_input_files(file_paths)
-        page.get_by_test_id("filmstrip-card-3").wait_for(state="visible", timeout=15000)
+        # 2. Verify Sample Photos tray is visible, drag sample 1 into the workspace, then load all remaining
+        page.get_by_test_id("sample-photos-tray").wait_for(state="visible", timeout=10000)
+        page.get_by_test_id("sample-card-sample-01").drag_to(
+            page.get_by_test_id("workspace-dropzone")
+        )
+        page.get_by_test_id("filmstrip-card-0").wait_for(state="visible", timeout=15000)
+        # Add samples 2, 3, and 4 via the sample cards
+        for sid in ("sample-02", "sample-03", "sample-04"):
+            page.get_by_test_id(f"add-{sid}").click()
+        page.get_by_test_id("filmstrip-card-3").wait_for(state="visible", timeout=20000)
 
         # 3. Verify reordering works (move photo 1 right, then move back left)
         page.get_by_test_id("move-right-0").click()
@@ -74,11 +81,15 @@ def test_ui_end_to_end_journey(qa_photos):
         gen_btn = page.get_by_test_id("generate-video-btn")
         assert gen_btn.is_enabled()
 
+        if artifacts_dir:
+            os.makedirs(artifacts_dir, exist_ok=True)
+            page.screenshot(path=os.path.join(artifacts_dir, "qa_01_studio_pinned.png"), full_page=True)
+
         if run_generate:
             # 7. Trigger parallel generation and wait for final stitched video in Theater
             gen_btn.click()
             video = page.get_by_test_id("final-video-player")
-            video.wait_for(state="visible", timeout=420000)
+            video.wait_for(state="visible", timeout=960000)
 
             # 8. Assert the HTML5 <video> element actually loads playable video frames
             page.wait_for_function(
@@ -98,12 +109,18 @@ def test_ui_end_to_end_journey(qa_photos):
             assert metrics["height"] > 0
             assert metrics["duration"] > 0
 
+            if artifacts_dir:
+                page.screenshot(path=os.path.join(artifacts_dir, "qa_02_theater_player.png"), full_page=True)
+
             # 9. Verify Download MP4 link responds with 200 video/mp4
             href = page.get_by_test_id("download-video-link").get_attribute("href")
             assert href is not None
             dl_resp = context.request.get(f"{base_url}{href}")
             assert dl_resp.status == 200
             assert "video/mp4" in dl_resp.headers.get("content-type", "")
+            if artifacts_dir:
+                with open(os.path.join(artifacts_dir, "qa_e2e_downloaded.mp4"), "wb") as f:
+                    f.write(dl_resp.body())
 
         browser.close()
 

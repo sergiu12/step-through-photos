@@ -15,6 +15,7 @@ import { Filmstrip } from "./components/Filmstrip";
 import { GenerationMatrix } from "./components/GenerationMatrix";
 import { Header } from "./components/Header";
 import { PhotoCanvas } from "./components/PhotoCanvas";
+import { SamplePhoto, SamplePhotosTray } from "./components/SamplePhotosTray";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { VideoTheater } from "./components/VideoTheater";
 
@@ -85,6 +86,31 @@ export function App() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleAddSamples = async (samples: SamplePhoto[]) => {
+    if (!project || samples.length === 0) return;
+    setIsUploading(true);
+    setError(null);
+    try {
+      const files = await Promise.all(
+        samples.map(async (sample) => {
+          const resp = await fetch(sample.url);
+          if (!resp.ok) throw new Error(`Failed to load sample ${sample.filename}`);
+          const blob = await resp.blob();
+          return new File([blob], sample.filename, { type: blob.type || "image/jpeg" });
+        })
+      );
+      const updated = await uploadPhotos(project.id, files);
+      setProject(updated);
+      if (project.photos.length === 0) {
+        setSelectedIndex(0);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load sample photos");
     } finally {
       setIsUploading(false);
     }
@@ -191,6 +217,7 @@ export function App() {
                 onSelectIndex={setSelectedIndex}
                 onPinChange={handlePinChange}
                 onUploadFiles={handleUploadFiles}
+                onDropSample={(sample) => handleAddSamples([sample])}
                 isUploading={isUploading}
               />
               <SettingsPanel
@@ -209,6 +236,11 @@ export function App() {
               onSelectIndex={setSelectedIndex}
               onReorder={handleReorder}
               onDelete={handleDeletePhoto}
+            />
+            <SamplePhotosTray
+              onAddSamples={handleAddSamples}
+              isUploading={isUploading}
+              compact={project.photos.length > 0}
             />
           </>
         ) : activeStep === "generating" ? (
