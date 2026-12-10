@@ -23,15 +23,19 @@ export function VideoTheater({
   const videoSrc = `${mediaUrl(project.id, project.final_video_key)}?v=${project.activity_log.length}`;
 
   // Compute cumulative chapter start timestamps for quick scene jumping
-  const chapters = project.pairs.reduce<{ index: number; start: number; duration: number }[]>(
-    (acc, pair) => {
-      const prev = acc[acc.length - 1];
-      const start = prev ? prev.start + prev.duration : 0;
-      acc.push({ index: pair.pair_index, start, duration: pair.duration_sec || 5 });
-      return acc;
-    },
-    []
-  );
+  const chapters = project.pairs.reduce<
+    { index: number; label: string; start: number; duration: number }[]
+  >((acc, pair) => {
+    const prev = acc[acc.length - 1];
+    const start = prev ? prev.start + prev.duration : 0;
+    acc.push({
+      index: pair.pair_index,
+      label: pair.title || `Scene ${pair.pair_index + 1}`,
+      start,
+      duration: pair.duration_sec || 5,
+    });
+    return acc;
+  }, []);
 
   const seekTo = (sec: number) => {
     if (videoRef.current) {
@@ -95,7 +99,7 @@ export function VideoTheater({
               onClick={() => seekTo(ch.start)}
               className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] text-zinc-200 transition hover:border-amber-400 hover:text-amber-300"
             >
-              Scene {ch.index + 1}→{ch.index + 2} ({ch.start.toFixed(1)}s)
+              {ch.label} ({ch.start.toFixed(1)}s)
             </button>
           ))}
         </div>
@@ -126,7 +130,7 @@ export function VideoTheater({
               <div className="flex flex-1 flex-col gap-2 p-3">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-semibold text-white">
-                    Scene {pair.pair_index + 1} → {pair.pair_index + 2}
+                    {pair.title || `Scene ${pair.pair_index + 1}`}
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
                     <ShieldCheck className="h-3.5 w-3.5" />

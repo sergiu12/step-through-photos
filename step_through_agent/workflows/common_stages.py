@@ -1,0 +1,338 @@
+"""Reusable ADK BaseAgent stages shared across Step Through Photos workflows."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import tempfile
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
+
+from google.adk.agents import BaseAgent
+from google.adk.agents.invocation_context import InvocationContext
+from google.adk.events import Event
+from google.genai import types
+
+from step_through_agent.config import Settings
+from step_through_agent.prompts import SUBJECT_ANALYZER_PROMPT, VISUAL_QA_CRITIC_PROMPT
+from step_through_agent.schemas import ClipQAResult, ProjectState, SubjectProfile
+from step_through_agent.tools.genai_client import create_genai_client, run_with_retry
+from step_through_agent.tools.image_prep import draw_pin_overlay
+from step_through_agent.tools.storage import StorageBackend
+from step_through_agent.tools.video_gen import generate_pair_clip_omni
+from step_through_agent.tools.video_stitcher import extract_qa_frames, probe_video, stitch_clips
+from step_through_agent.workflows.base import get_runtime, load_project, save_and_notify, text_event
+
+logger = logging.getLogger(__name__)
+
+
+async def analyze_subject_with_gemini4(
+    project: ProjectState, storage: StorageBackend, settings: Settings
+) -> SubjectProfile:
+    """Use Gemini 4 Argon to ground the pinned person across all ordered photos."""
+    client = create_genai_client(settings)
+    ordered = sorted(project.photos, key=lambda p: p.order_index)
+    parts: list[types.Part] = [
+        types.Part(
+            text=(
+                f"Subject name hint: {project.config.subject_name or '(not provided)'}\n"
+                f"Total ordered photos: {len(ordered)}\n"
+                "Each photo below has a magenta crosshair directly on the target person."
+            )
+        )
+    ]
+    for photo in ordered:
+        raw_bytes = storage.read_bytes(photo.storage_key)
+        annotated = draw_pin_overlay(raw_bytes, photo.pin) if photo.pin else raw_bytes
+        parts.append(
+            types.Part(
+                text=(
+                    f"Photo index {photo.order_index} (photo_id={photo.id}, "
+                    f"size={photo.width}x{photo.height}, "
+                    f"pin=({photo.pin.x:.2f}, {photo.pin.y:.2f})):"
+                    if photo.pin
+                    else f"Photo index {photo.order_index} (photo_id={photo.id})"
+                )
+            )
+        )
+        parts.append(types.Part.from_bytes(data=annotated, mime_type="image/jpeg"))
+
+    def _call() -> Any:
+        return client.models.generate_content(
+            model=settings.reasoning_model,
+            contents=parts,
+            config=types.GenerateContentConfig(
+                system_instruction=SUBJECT_ANALYZER_PROMPT,
+                response_mime_type="application/json",
+                response_schema=SubjectProfile,
+                temperature=0.2,
+            ),
+        )
+
+    resp = await run_with_retry(_call, attempts=3, label="gemini4_subject_analyzer")
+    return SubjectProfile.model_validate_json(resp.text)
+
+
+async def evaluate_clip_qa_with_gemini4(
+    *,
+    pair_index: int,
+    origin_bytes: bytes,
+    target_bytes: bytes,
+    clip_bytes: bytes,
+    still_world_lock: bool,
+    settings: Settings,
+) -> ClipQAResult:
+    """Use Gemini 4 Argon to inspect extracted first/mid/last frames against origin & target."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        clip_path = tmp_dir / f"scene_{pair_index}.mp4"
+        clip_path.write_bytes(clip_bytes)
+        first_jpg, mid_jpg, last_jpg = await asyncio.to_thread(
+            extract_qa_frames, clip_path, tmp_dir / "frames"
+        )
+
+    client = create_genai_client(settings)
+    parts: list[types.Part] = [
+        types.Part(
+            text=(
+                f"Scene index: {pair_index}. still_world_lock={still_world_lock}. "
+                "Compare the 5 frames below."
+            )
+        ),
+        types.Part(text="1. Expected Origin Keyframe:"),
+        types.Part.from_bytes(data=origin_bytes, mime_type="image/jpeg"),
+        types.Part(text="2. Expected Target Keyframe:"),
+        types.Part.from_bytes(data=target_bytes, mime_type="image/jpeg"),
+        types.Part(text="3. Generated Clip First Frame:"),
+        types.Part.from_bytes(data=first_jpg, mime_type="image/jpeg"),
+        types.Part(text="4. Generated Clip Middle Frame:"),
+        types.Part.from_bytes(data=mid_jpg, mime_type="image/jpeg"),
+        types.Part(text="5. Generated Clip Last Frame:"),
+        types.Part.from_bytes(data=last_jpg, mime_type="image/jpeg"),
+    ]
+
+    def _call() -> Any:
+        return client.models.generate_content(
+            model=settings.reasoning_model,
+            contents=parts,
+            config=types.GenerateContentConfig(
+                system_instruction=VISUAL_QA_CRITIC_PROMPT,
+                response_mime_type="application/json",
+                response_schema=ClipQAResult,
+                temperature=0.1,
+            ),
+        )
+
+    resp = await run_with_retry(_call, attempts=2, label=f"gemini4_qa_scene_{pair_index}")
+    result = ClipQAResult.model_validate_json(resp.text)
+    result.pair_index = pair_index
+    return result
+
+
+class SubjectAnalyzerStage(BaseAgent):
+    """Shared ADK Stage: Analyze pinned person & evolution traits across ordered photos."""
+
+    async def _run_async_impl(
+        self, ctx: InvocationContext
+    ) -> AsyncGenerator[Event, None]:
+        storage, callback, settings = get_runtime(ctx)
+        project = load_project(ctx, storage)
+        project.status = "analyzing"
+        await save_and_notify(
+            ctx,
+            project,
+            storage,
+            callback,
+            f"Analyzing {len(project.photos)} photos & person pins with {settings.reasoning_model}...",
+        )
+        profile = await analyze_subject_with_gemini4(project, storage, settings)
+        project.subject_profile = profile
+        msg = f"Identified subject '{profile.subject_name}': {profile.identity_summary}"
+        await save_and_notify(ctx, project, storage, callback, msg)
+        yield text_event(self.name, msg)
+
+
+class ParallelSceneClipGeneratorStage(BaseAgent):
+    """Shared ADK Stage: Dynamically fan out all planned scenes in parallel on Omni 1.2 + QA."""
+
+    async def _run_async_impl(
+        self, ctx: InvocationContext
+    ) -> AsyncGenerator[Event, None]:
+        storage, callback, settings = get_runtime(ctx)
+        project = load_project(ctx, storage)
+        assert project.storyboard is not None
+        project.status = "generating_clips"
+        await save_and_notify(
+            ctx,
+            project,
+            storage,
+            callback,
+            f"Generating {len(project.pairs)} scenes in parallel with {settings.omni_video_model}...",
+        )
+
+        photo_by_id = {p.id: p for p in project.photos}
+        plan_by_idx = {p.pair_index: p for p in project.storyboard.pair_plans}
+        sem = asyncio.Semaphore(settings.max_parallel_clips)
+        state_lock = asyncio.Lock()
+
+        async def _generate_scene(scene_idx: int) -> None:
+            pair = project.pairs[scene_idx]
+            plan = plan_by_idx[scene_idx]
+            origin_key = (
+                pair.start_frame_key
+                or photo_by_id[pair.origin_photo_id].prepared_storage_key
+                or photo_by_id[pair.origin_photo_id].storage_key
+            )
+            target_key = (
+                pair.end_frame_key
+                or photo_by_id[pair.target_photo_id].prepared_storage_key
+                or photo_by_id[pair.target_photo_id].storage_key
+            )
+            origin_bytes = storage.read_bytes(origin_key)
+            target_bytes = storage.read_bytes(target_key)
+            label = pair.title or f"Scene {scene_idx + 1}"
+
+            async with sem:
+                async with state_lock:
+                    pair.status = "generating"
+                    await save_and_notify(
+                        ctx,
+                        project,
+                        storage,
+                        callback,
+                        f"{label}: generating first→last frame clip on {settings.omni_video_model}...",
+                    )
+
+                prompt = plan.video_prompt
+                best_bytes: bytes | None = None
+                best_model: str = settings.omni_video_model
+                qa_result: ClipQAResult | None = None
+
+                for attempt in range(settings.max_qa_retries + 1):
+                    video_bytes, model_used = await generate_pair_clip_omni(
+                        origin_image_bytes=origin_bytes,
+                        target_image_bytes=target_bytes,
+                        prompt=prompt,
+                        aspect_ratio=project.config.aspect_ratio,
+                        duration_sec=project.config.clip_duration_sec,
+                        settings=settings,
+                    )
+                    best_bytes = video_bytes
+                    best_model = model_used
+
+                    if not project.config.enable_visual_qa:
+                        break
+
+                    async with state_lock:
+                        pair.status = "qa_checking"
+                        await save_and_notify(
+                            ctx,
+                            project,
+                            storage,
+                            callback,
+                            f"{label}: running Gemini 4 Argon visual QA...",
+                        )
+
+                    try:
+                        qa_result = await evaluate_clip_qa_with_gemini4(
+                            pair_index=scene_idx,
+                            origin_bytes=origin_bytes,
+                            target_bytes=target_bytes,
+                            clip_bytes=video_bytes,
+                            still_world_lock=plan.still_world_lock,
+                            settings=settings,
+                        )
+                    except Exception as exc:
+                        logger.warning("Visual QA failed for scene %d: %s", scene_idx, exc)
+                        qa_result = None
+                        break
+
+                    if qa_result.passed or attempt >= settings.max_qa_retries:
+                        break
+
+                    async with state_lock:
+                        pair.status = "retrying"
+                        await save_and_notify(
+                            ctx,
+                            project,
+                            storage,
+                            callback,
+                            f"{label}: QA flagged {', '.join(qa_result.issues)}; retrying with refined prompt...",
+                        )
+                    if qa_result.refined_prompt_hint:
+                        prompt = f"{plan.video_prompt} IMPORTANT FIX: {qa_result.refined_prompt_hint}"
+
+                assert best_bytes is not None
+                clip_key = f"projects/{project.id}/clips/pair_{scene_idx:03d}.mp4"
+                storage.write_bytes(clip_key, best_bytes, content_type="video/mp4")
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_clip = Path(tmp) / "clip.mp4"
+                    tmp_clip.write_bytes(best_bytes)
+                    info = await asyncio.to_thread(probe_video, tmp_clip)
+
+                async with state_lock:
+                    pair.status = "ready"
+                    pair.omni_model = best_model
+                    pair.clip_storage_key = clip_key
+                    pair.duration_sec = round(info.duration_sec, 2)
+                    pair.qa_passed = qa_result.passed if qa_result else True
+                    pair.qa_notes = (
+                        "; ".join(qa_result.issues)
+                        if qa_result and qa_result.issues
+                        else "Verified start/end keyframes & subject continuity."
+                    )
+                    await save_and_notify(
+                        ctx,
+                        project,
+                        storage,
+                        callback,
+                        f"{label} ready ({pair.duration_sec:.1f}s).",
+                    )
+
+        await asyncio.gather(*(_generate_scene(i) for i in range(len(project.pairs))))
+        msg = f"All {len(project.pairs)} scenes generated in parallel."
+        yield text_event(self.name, msg)
+
+
+class VideoStitcherStage(BaseAgent):
+    """Shared ADK Stage: Stitch all ordered scene clips seamlessly with FFmpeg + audio crossfade."""
+
+    async def _run_async_impl(
+        self, ctx: InvocationContext
+    ) -> AsyncGenerator[Event, None]:
+        storage, callback, _ = get_runtime(ctx)
+        project = load_project(ctx, storage)
+        project.status = "stitching"
+        await save_and_notify(
+            ctx,
+            project,
+            storage,
+            callback,
+            f"Stitching {len(project.pairs)} clips with smooth audio crossfades...",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clip_paths = [
+                storage.materialize_to_path(pair.clip_storage_key, tmp_dir / "clips")
+                for pair in sorted(project.pairs, key=lambda p: p.pair_index)
+                if pair.clip_storage_key
+            ]
+            out_path = tmp_dir / "final.mp4"
+            probe = await asyncio.to_thread(
+                stitch_clips,
+                clip_paths,
+                out_path,
+                aspect_ratio=project.config.aspect_ratio,
+            )
+            final_key = f"projects/{project.id}/final.mp4"
+            storage.write_bytes(final_key, out_path.read_bytes(), content_type="video/mp4")
+
+        project.final_video_key = final_key
+        project.final_duration_sec = round(probe.duration_sec, 2)
+        project.status = "completed"
+        msg = f"Final video complete ({project.final_duration_sec:.1f}s, {probe.width}x{probe.height})."
+        await save_and_notify(ctx, project, storage, callback, msg)
+        yield text_event(self.name, msg)

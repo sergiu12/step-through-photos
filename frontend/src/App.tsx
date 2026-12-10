@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   createProject,
   deletePhoto,
+  fetchWorkflows,
   GenerationConfig,
   ProjectState,
   regeneratePair,
@@ -10,6 +11,7 @@ import {
   subscribeToProject,
   updateProject,
   uploadPhotos,
+  WorkflowMetadata,
 } from "./api/client";
 import { Filmstrip } from "./components/Filmstrip";
 import { GenerationMatrix } from "./components/GenerationMatrix";
@@ -30,14 +32,18 @@ const ACTIVE_STATUSES = new Set([
 
 export function App() {
   const [project, setProject] = useState<ProjectState | null>(null);
+  const [workflows, setWorkflows] = useState<WorkflowMetadata[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [activeStep, setActiveStep] = useState<"studio" | "generating" | "theater">("studio");
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    createProject()
-      .then(setProject)
+    Promise.all([createProject(), fetchWorkflows()])
+      .then(([proj, wfs]) => {
+        setProject(proj);
+        setWorkflows(wfs);
+      })
       .catch((err) => setError(err.message));
   }, []);
 
@@ -222,6 +228,7 @@ export function App() {
               />
               <SettingsPanel
                 config={project.config}
+                workflows={workflows}
                 photos={project.photos}
                 onChangeConfig={handleChangeConfig}
                 onGenerate={handleGenerate}

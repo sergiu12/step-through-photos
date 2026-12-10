@@ -1,4 +1,4 @@
-"""Pydantic schemas for Step Through Photos projects, pins, pair plans, and QA results."""
+"""Pydantic schemas for Step Through Photos projects, workflows, scenes, keyframes, and QA."""
 
 from __future__ import annotations
 
@@ -8,7 +8,10 @@ from pydantic import BaseModel, Field
 
 AspectRatio = Literal["16:9", "9:16"]
 NanoBananaMode = Literal["auto", "pro"]
-NanoBananaTier = Literal["none", "nano_banana_2_1", "nano_banana_pro"]
+NanoBananaTier = Literal["none", "nano_banana_2_1", "nano_banana_pro", "nano_banana_3"]
+WorkflowId = str
+SceneType = Literal["direct_transition", "photo_exit", "world_dissolve", "photo_entrance"]
+KeyframeRole = Literal["original", "clean_plate", "exit_staging", "entrance_staging"]
 PairStatus = Literal[
     "queued",
     "framing",
@@ -50,6 +53,8 @@ class PhotoItem(BaseModel):
     pin: SubjectPin | None = None
     prepared_storage_key: str | None = None
     prepared_model_used: str | None = None
+    clean_plate_storage_key: str | None = None
+    exit_staging_storage_key: str | None = None
 
 
 class PhotoAnalysis(BaseModel):
@@ -62,6 +67,14 @@ class PhotoAnalysis(BaseModel):
     )
     scene_description: str = Field(
         ..., description="Setting, lighting, background people, and atmosphere."
+    )
+    pose_and_anchor: str = Field(
+        default="",
+        description="What the person is sitting on, holding, or anchored to (e.g. wooden chair, standing on trail).",
+    )
+    appearance_traits: str = Field(
+        default="",
+        description="Age cues, facial hair/beard, hairstyle, and clothing in this specific photo.",
     )
     other_people_count: int = Field(0, ge=0)
     crowded_or_occluded: bool = Field(
@@ -77,6 +90,10 @@ class SubjectProfile(BaseModel):
     identity_summary: str = Field(
         ..., description="Consistent facial and physical characteristics across photos."
     )
+    evolution_summary: str = Field(
+        default="",
+        description="How the subject's age, beard/hair, or wardrobe evolves across the sequence.",
+    )
     photos: list[PhotoAnalysis]
 
 
@@ -90,20 +107,41 @@ class FramePrepDecision(BaseModel):
     outpaint_prompt: str = ""
 
 
+class KeyframeSpec(BaseModel):
+    """Specification for a Nano Banana 3 generated keyframe (clean plate or exit staging)."""
+
+    keyframe_id: str
+    photo_id: str
+    role: KeyframeRole
+    label: str
+    edit_prompt: str = Field(
+        ..., description="Exact Nano Banana 3 prompt to create this keyframe while locking bystanders."
+    )
+    storage_key: str | None = None
+    model_used: str | None = None
+
+
 class PairPlan(BaseModel):
-    """Choreography plan for animating one photo pair (origin -> target)."""
+    """Choreography plan for animating one scene (generalized across direct & multi-scene workflows)."""
 
     pair_index: int
+    scene_type: SceneType = "direct_transition"
+    title: str = ""
     origin_photo_id: str
     target_photo_id: str
+    start_keyframe_id: str | None = None
+    end_keyframe_id: str | None = None
+    start_frame_label: str = ""
+    end_frame_label: str = ""
+    still_world_lock: bool = False
     origin_motion: str = Field(
-        ..., description="How the pointed person animates naturally inside the origin photo."
+        ..., description="How the pointed person animates naturally inside the start frame."
     )
     transition_action: str = Field(
-        ..., description="How the person and camera transition from the origin scene to the target scene."
+        ..., description="How the person and camera transition toward the end frame."
     )
     target_arrival: str = Field(
-        ..., description="How the person settles naturally into the exact pose of the target photo."
+        ..., description="How the person settles naturally into the exact pose of the end frame."
     )
     audio_direction: str = Field(
         default="Natural ambient soundscape bridging both locations smoothly."
@@ -114,9 +152,12 @@ class PairPlan(BaseModel):
 
 
 class StoryboardPlan(BaseModel):
-    """Complete generation plan emitted by TransitionDirectorAgent."""
+    """Complete generation plan emitted by the active workflow's Director agent."""
 
-    frame_decisions: list[FramePrepDecision]
+    workflow_id: WorkflowId = "direct_pair_transition"
+    story_summary: str = ""
+    frame_decisions: list[FramePrepDecision] = Field(default_factory=list)
+    keyframe_specs: list[KeyframeSpec] = Field(default_factory=list)
     pair_plans: list[PairPlan]
 
 
@@ -128,16 +169,23 @@ class ClipQAResult(BaseModel):
     start_frame_matches: bool = True
     end_frame_matches: bool = True
     subject_animated_correctly: bool = True
+    world_remained_still: bool = True
     issues: list[str] = Field(default_factory=list)
     refined_prompt_hint: str = ""
 
 
 class PairProgress(BaseModel):
-    """Live status of one parallel photo-pair transition."""
+    """Live status of one parallel scene/pair transition."""
 
     pair_index: int
+    scene_type: SceneType = "direct_transition"
+    title: str = ""
     origin_photo_id: str
     target_photo_id: str
+    start_frame_key: str | None = None
+    end_frame_key: str | None = None
+    start_frame_label: str = ""
+    end_frame_label: str = ""
     status: PairStatus = "queued"
     nano_banana_model: str | None = None
     omni_model: str | None = None
@@ -148,15 +196,30 @@ class PairProgress(BaseModel):
     error: str | None = None
 
 
+class WorkflowMetadata(BaseModel):
+    """Public metadata describing a registered generation workflow."""
+
+    id: str
+    name: str
+    tagline: str
+    description: str
+    image_model: str
+    video_model: str
+    supports_multi_scene: bool = False
+    stages: list[str] = Field(default_factory=list)
+
+
 class GenerationConfig(BaseModel):
     """User-configurable generation options."""
 
+    workflow_id: WorkflowId = "direct_pair_transition"
     subject_name: str = Field(default="", max_length=60)
     aspect_ratio: AspectRatio = "16:9"
     clip_duration_sec: int = Field(default=5, ge=3, le=10)
     nano_banana_mode: NanoBananaMode = "auto"
     style_prompt: str = Field(default="", max_length=400)
     enable_visual_qa: bool = True
+    include_world_dissolve_bridge: bool = True
 
 
 class ProjectState(BaseModel):

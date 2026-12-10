@@ -21,6 +21,7 @@ def test_ui_end_to_end_journey(qa_photos):
     base_url = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
     iap_token = os.getenv("IAP_ID_TOKEN")
     run_generate = os.getenv("E2E_RUN_GENERATE", "1") == "1"
+    workflow_id = os.getenv("E2E_WORKFLOW_ID", "frozen_world_walkthrough")
     artifacts_dir = os.getenv("E2E_SAVE_ARTIFACTS_DIR")
 
     extra_headers = {"Authorization": f"Bearer {iap_token}"} if iap_token else {}
@@ -61,7 +62,10 @@ def test_ui_end_to_end_journey(qa_photos):
         page.get_by_test_id("move-left-1").click()
         page.wait_for_timeout(300)
 
-        # 4. Fill subject name
+        # 4. Select workflow and fill subject name
+        wf_btn = page.get_by_test_id(f"workflow-option-{workflow_id}")
+        wf_btn.wait_for(state="visible", timeout=10000)
+        wf_btn.click()
         page.get_by_test_id("subject-name-input").fill("Daniel")
 
         # 5. Click directly on Daniel in each of the 4 photos

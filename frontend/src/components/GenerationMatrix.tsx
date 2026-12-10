@@ -87,6 +87,8 @@ export function GenerationMatrix({ project, onOpenTheater }: GenerationMatrixPro
         {project.pairs.map((pair) => {
           const origin = photoById[pair.origin_photo_id];
           const target = photoById[pair.target_photo_id];
+          const startKey = pair.start_frame_key || origin?.storage_key;
+          const endKey = pair.end_frame_key || target?.storage_key;
           return (
             <div
               key={pair.pair_index}
@@ -94,9 +96,16 @@ export function GenerationMatrix({ project, onOpenTheater }: GenerationMatrixPro
               className="flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#111115]"
             >
               <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5">
-                <span className="font-mono text-xs font-semibold text-white">
-                  Scene {pair.pair_index + 1} → {pair.pair_index + 2}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-semibold text-white">
+                    {pair.title || `Scene ${pair.pair_index + 1}`}
+                  </span>
+                  {pair.scene_type && pair.scene_type !== "direct_transition" && (
+                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] uppercase text-amber-300">
+                      {pair.scene_type.replace("_", " ")}
+                    </span>
+                  )}
+                </div>
                 <span
                   data-testid={`pair-status-${pair.pair_index}`}
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
@@ -114,7 +123,7 @@ export function GenerationMatrix({ project, onOpenTheater }: GenerationMatrixPro
                 </span>
               </div>
 
-              {/* Origin -> Target thumbnails or preview video */}
+              {/* Start -> End keyframes (shows Nano Banana 3 clean plates / staging!) or preview video */}
               {pair.clip_storage_key ? (
                 <video
                   src={mediaUrl(project.id, pair.clip_storage_key)}
@@ -125,20 +134,34 @@ export function GenerationMatrix({ project, onOpenTheater }: GenerationMatrixPro
                 />
               ) : (
                 <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 bg-zinc-950 p-3">
-                  {origin && (
-                    <img
-                      src={mediaUrl(project.id, origin.storage_key)}
-                      alt="Origin frame"
-                      className="aspect-video w-full rounded-lg object-cover ring-1 ring-white/10"
-                    />
+                  {startKey && (
+                    <div className="space-y-1">
+                      <img
+                        src={mediaUrl(project.id, startKey)}
+                        alt={pair.start_frame_label || "Start frame"}
+                        className="aspect-video w-full rounded-lg object-cover ring-1 ring-white/10"
+                      />
+                      {pair.start_frame_label && (
+                        <p className="truncate text-center font-mono text-[9px] text-zinc-500">
+                          {pair.start_frame_label}
+                        </p>
+                      )}
+                    </div>
                   )}
                   <ArrowRight className="h-4 w-4 text-amber-400" />
-                  {target && (
-                    <img
-                      src={mediaUrl(project.id, target.storage_key)}
-                      alt="Target frame"
-                      className="aspect-video w-full rounded-lg object-cover ring-1 ring-white/10"
-                    />
+                  {endKey && (
+                    <div className="space-y-1">
+                      <img
+                        src={mediaUrl(project.id, endKey)}
+                        alt={pair.end_frame_label || "End frame"}
+                        className="aspect-video w-full rounded-lg object-cover ring-1 ring-white/10"
+                      />
+                      {pair.end_frame_label && (
+                        <p className="truncate text-center font-mono text-[9px] text-zinc-500">
+                          {pair.end_frame_label}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

@@ -78,7 +78,7 @@ export function Header({
             Gemini 4
           </span>
           <span className="rounded border border-white/10 bg-zinc-900 px-2 py-0.5 text-amber-300">
-            Nano Banana 2.1/Pro
+            Nano Banana 2.1 / 3
           </span>
           <span className="rounded border border-white/10 bg-zinc-900 px-2 py-0.5 text-emerald-300">
             Omni 1.2

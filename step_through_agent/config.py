@@ -24,13 +24,14 @@ class Settings:
     gcp_location: str = os.getenv("GOOGLE_CLOUD_LOCATION", "global")
     gemini_api_key: str | None = os.getenv("GEMINI_API_KEY") or None
 
-    # Models — Gemini 4 (reasoning/director), Nano Banana 2.1 / Pro (image), Omni 1.2 (video)
+    # Models — Gemini 4 (reasoning/director), Nano Banana 2.1 / Pro / 3 (image), Omni 1.2 (video)
     director_model: str = os.getenv("GEMINI_DIRECTOR_MODEL", "gemini-4-neon")
     reasoning_model: str = os.getenv("GEMINI_REASONING_MODEL", "gemini-4-argon")
     nano_banana_default_model: str = os.getenv(
         "NANO_BANANA_DEFAULT_MODEL", "gemini-nano-banana-2.1"
     )
     nano_banana_pro_model: str = os.getenv("NANO_BANANA_PRO_MODEL", "gemini-3-pro-image")
+    nano_banana_3_model: str = os.getenv("NANO_BANANA_3_MODEL", "gemini-nano-banana-3")
     omni_video_model: str = os.getenv("OMNI_VIDEO_MODEL", "gemini-omni-1.2-flash")
 
     # Storage
@@ -60,6 +61,7 @@ def get_settings() -> Settings:
             "NANO_BANANA_DEFAULT_MODEL", "gemini-nano-banana-2.1"
         ),
         nano_banana_pro_model=os.getenv("NANO_BANANA_PRO_MODEL", "gemini-3-pro-image"),
+        nano_banana_3_model=os.getenv("NANO_BANANA_3_MODEL", "gemini-nano-banana-3"),
         omni_video_model=os.getenv("OMNI_VIDEO_MODEL", "gemini-omni-1.2-flash"),
         gcs_bucket=os.getenv("GCS_BUCKET") or None,
         local_data_dir=os.getenv("LOCAL_DATA_DIR", "./data"),

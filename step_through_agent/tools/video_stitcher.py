@@ -128,9 +128,9 @@ def _normalize_single_clip(
     width: int,
     height: int,
     fps: int = 24,
-    trim_start_frame: bool = False,
+    trim_start_frames: int = 0,
 ) -> None:
-    """Normalize a clip to uniform H.264/AAC, 24fps, yuv420p, with optional 1-frame start trim."""
+    """Normalize a clip to uniform H.264/AAC, 24fps, yuv420p, with optional boundary frame trim."""
     info = probe_video(src)
     vf = (
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
@@ -138,9 +138,9 @@ def _normalize_single_clip(
         f"fps={fps},format=yuv420p"
     )
     cmd = ["ffmpeg", "-y"]
-    if trim_start_frame:
-        # Skip 1 duplicate boundary frame (1/fps sec) so consecutive shared keyframes don't freeze
-        cmd.extend(["-ss", f"{1.0 / fps:.4f}"])
+    if trim_start_frames > 0:
+        # Skip duplicate boundary frames so shared keyframes flow without stalling
+        cmd.extend(["-ss", f"{trim_start_frames / fps:.4f}"])
     cmd.extend(["-i", str(src)])
 
     if info.has_audio:
@@ -221,7 +221,7 @@ def stitch_clips(
             width=width,
             height=height,
             fps=fps,
-            trim_start_frame=(idx > 0),
+            trim_start_frames=(2 if idx > 0 else 0),
         )
         normalized.append(norm_path)
 
@@ -241,23 +241,31 @@ def stitch_clips(
         )
         return probe_video(output_path)
 
-    # Build filter_complex concat for seamless video & audio transitions
+    # Build filter_complex: frame-accurate video concat + smooth 150ms audio crossfade
     inputs: list[str] = []
-    filter_parts: list[str] = []
+    v_inputs: list[str] = []
     for i, path in enumerate(normalized):
         inputs.extend(["-i", str(path)])
-        filter_parts.append(f"[{i}:v:0][{i}:a:0]")
+        v_inputs.append(f"[{i}:v:0]")
 
-    concat_filter = (
-        f"{''.join(filter_parts)}concat=n={len(normalized)}:v=1:a=1[outv][outa]"
-    )
+    video_concat = f"{''.join(v_inputs)}concat=n={len(normalized)}:v=1:a=0[outv]"
+
+    # Chain acrossfade across all audio streams so junctions never click or cut abruptly
+    audio_filters: list[str] = []
+    prev_a = "[0:a:0]"
+    for i in range(1, len(normalized)):
+        out_label = "[outa]" if i == len(normalized) - 1 else f"[a{i}]"
+        audio_filters.append(f"{prev_a}[{i}:a:0]acrossfade=d=0.15:c1=tri:c2=tri{out_label}")
+        prev_a = out_label
+
+    filter_complex = ";".join([video_concat, *audio_filters])
     _run_cmd(
         [
             "ffmpeg",
             "-y",
             *inputs,
             "-filter_complex",
-            concat_filter,
+            filter_complex,
             "-map",
             "[outv]",
             "-map",

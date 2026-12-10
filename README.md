@@ -29,10 +29,26 @@ flowchart LR
 
 | Role | Default Model ID | Escalation / Notes |
 | --- | --- | --- |
-| Subject Vision Analysis & QA Critic | `gemini-4-argon` | Grounding `(x, y)` person pins & verifying clip start/end fidelity |
-| Transition Director & Orchestration | `gemini-4-neon` | Writes per-pair choreography & decides Nano Banana escalation |
-| Frame Preparation / Outpainting | `gemini-nano-banana-2.1` | Escalates to **Nano Banana Pro** (`gemini-3-pro-image`) for complex scenes or large aspect-ratio gaps |
-| First-to-Last Frame Video Generation | `gemini-omni-1.2-flash` | Runs all photo pairs in parallel via the Gen AI Interactions API |
+| Subject Vision Analysis & QA Critic | `gemini-4-argon` | Grounding `(x, y)` person pins, evolution tracking & verifying clip start/end/still-world fidelity |
+| Transition & Story Director | `gemini-4-neon` | Choreographs direct pair transitions or multi-scene frozen-world entry/exit stories |
+| Frame Prep (Direct Pair Workflow) | `gemini-nano-banana-2.1` | Escalates to **Nano Banana Pro** (`gemini-3-pro-image`) for complex scenes or large aspect-ratio gaps |
+| Clean Plates & Staging Keyframes (Frozen World Workflow) | `gemini-nano-banana-3` | Removes ONLY the target person (e.g., empty chair) & creates exit staging frames with `thinking_level="high"` |
+| First-to-Last Frame Video Generation | `gemini-omni-1.2-flash` | Runs all scenes in parallel via the Gen AI Interactions API |
+
+### Pluggable ADK Workflows
+
+Workflows are registered in [`step_through_agent/workflows/registry.py`](step_through_agent/workflows/registry.py) and exposed automatically via `GET /api/workflows`:
+
+1. **`direct_pair_transition` (Direct Pair Transitions)** — 1 clip per photo pair (`Photo i → Photo i+1`) using Nano Banana 2.1/Pro + Omni 1.2.
+2. **`frozen_world_walkthrough` (Frozen World · Subject Walkthrough)** — Freezes all bystanders and background like a living photograph while ONLY the pinned person moves. Uses **Nano Banana 3** (`gemini-nano-banana-3`) to generate empty clean plates (e.g., an empty restaurant chair) and exit staging frames, then renders multi-scene exits, world-dissolve subject-evolution bridges, and entrances in parallel on **Omni 1.2**.
+
+To add a custom workflow or swap agents, define a `WorkflowSpec` in `step_through_agent/workflows/` and call `register_workflow(...)`.
+
+### Agent Skills
+
+| Skill | Version | Path |
+| --- | --- | --- |
+| `nano-banana-3` | `1.0.0` | [`.agents/skills/nano-banana-3/SKILL.md`](.agents/skills/nano-banana-3/SKILL.md) |
 
 ## Project Structure
 

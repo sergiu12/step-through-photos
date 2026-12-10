@@ -18,10 +18,27 @@ export interface PhotoItem {
   prepared_model_used?: string | null;
 }
 
+export interface WorkflowMetadata {
+  id: string;
+  name: string;
+  tagline: string;
+  description: string;
+  image_model: string;
+  video_model: string;
+  supports_multi_scene: boolean;
+  stages: string[];
+}
+
 export interface PairProgress {
   pair_index: number;
+  scene_type?: "direct_transition" | "photo_exit" | "world_dissolve" | "photo_entrance";
+  title?: string;
   origin_photo_id: string;
   target_photo_id: string;
+  start_frame_key?: string | null;
+  end_frame_key?: string | null;
+  start_frame_label?: string;
+  end_frame_label?: string;
   status: "queued" | "framing" | "generating" | "qa_checking" | "retrying" | "ready" | "failed";
   nano_banana_model?: string | null;
   omni_model?: string | null;
@@ -33,12 +50,14 @@ export interface PairProgress {
 }
 
 export interface GenerationConfig {
+  workflow_id: string;
   subject_name: string;
   aspect_ratio: AspectRatio;
   clip_duration_sec: number;
   nano_banana_mode: NanoBananaMode;
   style_prompt: string;
   enable_visual_qa: boolean;
+  include_world_dissolve_bridge: boolean;
 }
 
 export interface ProjectState {
@@ -70,6 +89,12 @@ export function mediaUrl(projectId: string, storageKey: string): string {
   const prefix = `projects/${projectId}/`;
   const rel = storageKey.startsWith(prefix) ? storageKey.slice(prefix.length) : storageKey;
   return `/api/projects/${projectId}/media/${rel}`;
+}
+
+export async function fetchWorkflows(): Promise<WorkflowMetadata[]> {
+  const res = await fetch("/api/workflows");
+  if (!res.ok) throw new Error(`Failed to fetch workflows (${res.status})`);
+  return res.json();
 }
 
 export async function createProject(): Promise<ProjectState> {

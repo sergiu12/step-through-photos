@@ -21,6 +21,7 @@ from step_through_agent.config import Settings, get_settings
 from step_through_agent.schemas import GenerationConfig, SubjectPin
 from step_through_agent.tools.storage import StorageBackend
 from step_through_agent.tools.video_stitcher import check_ffmpeg_available
+from step_through_agent.workflows.registry import list_workflows
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
@@ -66,14 +67,20 @@ def create_app(
             "status": "ok",
             "ffmpeg": check_ffmpeg_available(),
             "storage": "gcs" if cfg.gcs_bucket else "local",
+            "workflows": [w.id for w in list_workflows()],
             "models": {
                 "director": cfg.director_model,
                 "reasoning": cfg.reasoning_model,
                 "nano_banana_default": cfg.nano_banana_default_model,
                 "nano_banana_pro": cfg.nano_banana_pro_model,
+                "nano_banana_3": cfg.nano_banana_3_model,
                 "omni_video": cfg.omni_video_model,
             },
         }
+
+    @api.get("/api/workflows")
+    async def get_workflows() -> list[dict[str, object]]:
+        return [w.model_dump(mode="json") for w in list_workflows()]
 
     @api.post("/api/projects")
     async def create_project(config: GenerationConfig | None = None) -> dict[str, object]:
