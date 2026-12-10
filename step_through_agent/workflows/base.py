@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from google.adk.agents import SequentialAgent
+from google.adk.agents import BaseAgent, SequentialAgent
 from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event
 from google.genai import types
@@ -83,3 +83,48 @@ class WorkflowSpec:
 
     metadata: WorkflowMetadata
     build_agent: Callable[[], SequentialAgent]
+
+
+def create_workflow_from_template(
+    *,
+    metadata: WorkflowMetadata,
+    director_stage_factory: Callable[[], BaseAgent],
+    keyframe_stage_factory: Callable[[], BaseAgent],
+    agent_name: str | None = None,
+    pre_stages_factory: Callable[[], list[BaseAgent]] | None = None,
+    post_stages_factory: Callable[[], list[BaseAgent]] | None = None,
+) -> WorkflowSpec:
+    """Compose a generalized ADK workflow by plugging custom stages into the standard pipeline.
+
+    Default template order:
+      [pre_stages...] -> SubjectAnalyzerStage -> director_stage -> keyframe_stage
+      -> ParallelSceneClipGeneratorStage -> VideoStitcherStage -> [post_stages...]
+    """
+    from step_through_agent.workflows.common_stages import (
+        ParallelSceneClipGeneratorStage,
+        SubjectAnalyzerStage,
+        VideoStitcherStage,
+    )
+
+    def _build() -> SequentialAgent:
+        stages: list[BaseAgent] = []
+        if pre_stages_factory:
+            stages.extend(pre_stages_factory())
+        stages.extend(
+            [
+                SubjectAnalyzerStage(name="subject_analyzer"),
+                director_stage_factory(),
+                keyframe_stage_factory(),
+                ParallelSceneClipGeneratorStage(name="parallel_scene_generator"),
+                VideoStitcherStage(name="video_stitcher"),
+            ]
+        )
+        if post_stages_factory:
+            stages.extend(post_stages_factory())
+        return SequentialAgent(
+            name=agent_name or f"{metadata.id}_pipeline",
+            description=metadata.description,
+            sub_agents=stages,
+        )
+
+    return WorkflowSpec(metadata=metadata, build_agent=_build)

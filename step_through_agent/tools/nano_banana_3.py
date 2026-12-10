@@ -1,9 +1,9 @@
-"""Nano Banana 3 (`gemini-nano-banana-3`) keyframe generation tools.
+"""Nano Banana 3 (`gemini-nano-banana-3`) keyframe generation & clean-plate QA tools.
 
 Implements the recipes documented in `.agents/skills/nano-banana-3/SKILL.md`:
-  1. Clean-plate person removal (empty chair / vacated spot, frozen bystanders)
-  2. Exit staging keyframes (subject stepping toward frame edge, frozen bystanders)
-  3. Aspect-ratio harmonization at 2K with `thinking_level="high"`
+  1. Clean-plate person + held-prop removal (empty chair/spot, frozen bystanders)
+  2. Automated Gemini 4 Argon clean-plate self-audit with 1x targeted retry
+  3. Staging/bridge keyframe generation with `thinking_level="high"`
 """
 
 from __future__ import annotations
@@ -11,11 +11,14 @@ from __future__ import annotations
 import base64
 import io
 import logging
+from typing import Any
 
+from google.genai import types
 from PIL import Image
 
 from step_through_agent.config import Settings, get_settings
-from step_through_agent.schemas import AspectRatio, SubjectPin
+from step_through_agent.prompts import CLEAN_PLATE_QA_PROMPT
+from step_through_agent.schemas import AspectRatio, CleanPlateQAResult, SubjectPin
 from step_through_agent.tools.genai_client import create_genai_client, run_with_retry
 from step_through_agent.tools.image_prep import (
     _extract_image_bytes_from_interaction,
@@ -25,78 +28,146 @@ from step_through_agent.tools.image_prep import (
 logger = logging.getLogger(__name__)
 
 
+async def _audit_clean_plate_with_gemini4(
+    *,
+    original_image_bytes: bytes,
+    clean_plate_bytes: bytes,
+    held_props: list[str],
+    settings: Settings,
+) -> CleanPlateQAResult:
+    """Verify with Gemini 4 Argon that the subject & held props are removed and bystanders preserved."""
+    client = create_genai_client(settings)
+    props_desc = ", ".join(held_props) if held_props else "(none specified)"
+    parts: list[types.Part] = [
+        types.Part(
+            text=(
+                f"Target person's held props that should also be removed: {props_desc}. "
+                "Compare image 1 (Original) and image 2 (Clean Plate)."
+            )
+        ),
+        types.Part(text="1. Original photograph:"),
+        types.Part.from_bytes(data=original_image_bytes, mime_type="image/jpeg"),
+        types.Part(text="2. Generated Clean Plate:"),
+        types.Part.from_bytes(data=clean_plate_bytes, mime_type="image/jpeg"),
+    ]
+
+    def _call() -> Any:
+        return client.models.generate_content(
+            model=settings.reasoning_model,
+            contents=parts,
+            config=types.GenerateContentConfig(
+                system_instruction=CLEAN_PLATE_QA_PROMPT,
+                response_mime_type="application/json",
+                response_schema=CleanPlateQAResult,
+                temperature=0.1,
+            ),
+        )
+
+    resp = await run_with_retry(_call, attempts=2, label="gemini4_clean_plate_qa")
+    return CleanPlateQAResult.model_validate_json(resp.text)
+
+
 async def generate_clean_plate_nb3(
     *,
     original_image_bytes: bytes,
     pin: SubjectPin | None,
     edit_prompt: str,
+    held_props: list[str] | None = None,
     aspect_ratio: AspectRatio = "16:9",
     image_size: str = "2K",
+    enable_qa: bool = True,
     settings: Settings | None = None,
 ) -> tuple[bytes, str]:
-    """Generate a clean-plate photo with ONLY the pinned person removed using Nano Banana 3.
+    """Generate a clean-plate photo with ONLY the pinned person & their held props removed.
 
-    Passes [original_image, crosshair_reference_image] so Nano Banana 3 removes ONLY the
-    pinned subject while keeping every other person, prop, lighting cue, and camera angle
-    identical to the original photograph.
+    Passes [original_image, crosshair_reference_image] to `gemini-nano-banana-3` with
+    `thinking_level="high"`, then optionally audits the clean plate with Gemini 4 Argon
+    and performs 1 targeted retry if any subject/prop residue or bystander drift is detected.
     """
     cfg = settings or get_settings()
     model_id = cfg.nano_banana_3_model
     client = create_genai_client(cfg)
+    props = held_props or []
+    props_clause = (
+        f"Also completely remove these hand-held/carried items belonging to the removed person so no "
+        f"floating or duplicate props remain: {', '.join(props)}. "
+        if props
+        else "Also remove any hand-held object (glass, bag, keys, paper) held exclusively by the removed person. "
+    )
 
     orig_b64 = base64.b64encode(original_image_bytes).decode("utf-8")
-    input_parts: list[dict[str, str]] = [
-        {
-            "type": "text",
-            "text": (
-                "Edit the FIRST photograph to create a photorealistic clean plate with ONLY the "
-                "target person completely removed. "
-                + (
-                    "The SECOND image has a magenta crosshair indicating WHICH person to remove — "
-                    "NEVER draw any crosshair or marker in the output. "
-                    if pin
-                    else ""
+    ref_b64 = (
+        base64.b64encode(draw_pin_overlay(original_image_bytes, pin)).decode("utf-8")
+        if pin is not None
+        else None
+    )
+
+    async def _render(extra_fix: str = "") -> bytes:
+        text_prompt = (
+            "Edit the FIRST photograph to create a photorealistic clean plate with ONLY the "
+            "target person completely removed. "
+            + (
+                "The SECOND image has a magenta crosshair indicating WHICH person to remove — "
+                "NEVER draw any crosshair or marker in the output. "
+                if ref_b64
+                else ""
+            )
+            + f"{edit_prompt} {props_clause}"
+            + (f"CRITICAL FIX: {extra_fix} " if extra_fix else "")
+            + "Keep EVERY OTHER person, their exact pose, expression, clothing, bystander props, "
+            "background architecture, camera framing, and lighting 100% pixel-identical to the "
+            "first photograph. Reconstruct only the vacated space (empty chair, floor, wall, "
+            "scenery, and natural shadows) behind the removed person."
+        )
+        input_parts: list[dict[str, str]] = [
+            {"type": "text", "text": text_prompt},
+            {"type": "image", "data": orig_b64, "mime_type": "image/jpeg"},
+        ]
+        if ref_b64:
+            input_parts.append({"type": "image", "data": ref_b64, "mime_type": "image/jpeg"})
+
+        def _call() -> object:
+            return client.interactions.create(
+                model=model_id,
+                input=input_parts,
+                generation_config={"thinking_level": "high"},
+                response_format={
+                    "type": "image",
+                    "aspect_ratio": aspect_ratio,
+                    "image_size": image_size,
+                },
+            )
+
+        interaction = await run_with_retry(_call, attempts=3, label=f"nb3_clean_plate({model_id})")
+        raw_out = _extract_image_bytes_from_interaction(interaction)
+        if not raw_out:
+            raise RuntimeError(f"Nano Banana 3 ({model_id}) returned no image bytes for clean plate.")
+        with Image.open(io.BytesIO(raw_out)) as img:
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=94)
+            return buf.getvalue()
+
+    best_bytes = await _render()
+
+    if enable_qa:
+        try:
+            qa = await _audit_clean_plate_with_gemini4(
+                original_image_bytes=original_image_bytes,
+                clean_plate_bytes=best_bytes,
+                held_props=props,
+                settings=cfg,
+            )
+            if not qa.passed and qa.fix_instruction:
+                logger.info(
+                    "Clean plate QA flagged %s; regenerating with fix: %s",
+                    qa.issues,
+                    qa.fix_instruction,
                 )
-                + f"{edit_prompt} "
-                "Keep EVERY OTHER person, their exact pose, expression, clothing, table items, "
-                "background architecture, camera framing, and lighting 100% identical to the "
-                "first photograph. Reconstruct only the vacated space (empty chair, floor, wall, "
-                "scenery, and natural shadows) behind the removed person."
-            ),
-        },
-        {"type": "image", "data": orig_b64, "mime_type": "image/jpeg"},
-    ]
-    if pin is not None:
-        ref_bytes = draw_pin_overlay(original_image_bytes, pin)
-        input_parts.append(
-            {
-                "type": "image",
-                "data": base64.b64encode(ref_bytes).decode("utf-8"),
-                "mime_type": "image/jpeg",
-            }
-        )
+                best_bytes = await _render(extra_fix=qa.fix_instruction)
+        except Exception as exc:
+            logger.warning("Clean plate QA check skipped due to error: %s", exc)
 
-    def _call() -> object:
-        return client.interactions.create(
-            model=model_id,
-            input=input_parts,
-            generation_config={"thinking_level": "high"},
-            response_format={
-                "type": "image",
-                "aspect_ratio": aspect_ratio,
-                "image_size": image_size,
-            },
-        )
-
-    interaction = await run_with_retry(_call, attempts=3, label=f"nb3_clean_plate({model_id})")
-    out_bytes = _extract_image_bytes_from_interaction(interaction)
-    if not out_bytes:
-        raise RuntimeError(f"Nano Banana 3 ({model_id}) returned no image bytes for clean plate.")
-
-    with Image.open(io.BytesIO(out_bytes)) as img:
-        buf = io.BytesIO()
-        img.convert("RGB").save(buf, format="JPEG", quality=94)
-        return buf.getvalue(), model_id
+    return best_bytes, model_id
 
 
 async def generate_staging_keyframe_nb3(
@@ -109,12 +180,7 @@ async def generate_staging_keyframe_nb3(
     image_size: str = "2K",
     settings: Settings | None = None,
 ) -> tuple[bytes, str]:
-    """Generate an exit/entrance staging keyframe with Nano Banana 3 (`thinking_level="high"`).
-
-    Keeps every bystander and background element frozen identically to Image 1 while
-    repositioning ONLY the target person (e.g., stood up from their chair and walking
-    toward the edge of the frame to exit into the next scene).
-    """
+    """Generate an optional custom staging keyframe with Nano Banana 3 (`thinking_level="high"`)."""
     cfg = settings or get_settings()
     model_id = cfg.nano_banana_3_model
     client = create_genai_client(cfg)
@@ -126,7 +192,7 @@ async def generate_staging_keyframe_nb3(
             "text": (
                 "Edit the FIRST photograph so that EVERY OTHER person and the entire background "
                 "remain 100% frozen and identical to the first photograph, while ONLY the target "
-                "person has moved to a new position as described below. "
+                "person has moved as described below. "
                 + (
                     "The SECOND image has a magenta crosshair identifying the target person — "
                     "NEVER draw any crosshair or marker in the output. "
@@ -134,8 +200,7 @@ async def generate_staging_keyframe_nb3(
                     else ""
                 )
                 + f"{edit_prompt} "
-                "Reconstruct the vacated spot/chair naturally behind where they used to be, "
-                "preserve their exact facial identity and lighting, and keep all other people "
+                "Preserve their exact facial identity and lighting, and keep all other people "
                 "completely unchanged."
             ),
         },

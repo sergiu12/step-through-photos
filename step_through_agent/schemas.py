@@ -72,6 +72,22 @@ class PhotoAnalysis(BaseModel):
         default="",
         description="What the person is sitting on, holding, or anchored to (e.g. wooden chair, standing on trail).",
     )
+    held_props: list[str] = Field(
+        default_factory=list,
+        description="Hand-held or personal props belonging ONLY to the target person (e.g. wine glass, diploma, keys, backpack) that must be removed with them in clean plates.",
+    )
+    occlusion_behind_subject: str = Field(
+        default="",
+        description="What surface, furniture, or background lies directly behind the target person to reconstruct in a clean plate.",
+    )
+    natural_exit_direction: Literal["left", "right", "back", "foreground"] = Field(
+        default="right",
+        description="Clearest unobstructed direction for the target person to walk off-screen.",
+    )
+    natural_entry_direction: Literal["left", "right", "back", "foreground"] = Field(
+        default="left",
+        description="Clearest unobstructed direction for the target person to walk in from off-screen.",
+    )
     appearance_traits: str = Field(
         default="",
         description="Age cues, facial hair/beard, hairstyle, and clothing in this specific photo.",
@@ -81,6 +97,17 @@ class PhotoAnalysis(BaseModel):
         False,
         description="True when the pinned person is partially occluded or surrounded by a dense crowd.",
     )
+
+
+class CleanPlateQAResult(BaseModel):
+    """Automated QA verification for a Nano Banana 3 clean plate before video generation."""
+
+    passed: bool
+    subject_fully_removed: bool = True
+    held_props_clean: bool = True
+    bystanders_preserved: bool = True
+    issues: list[str] = Field(default_factory=list)
+    fix_instruction: str = ""
 
 
 class SubjectProfile(BaseModel):

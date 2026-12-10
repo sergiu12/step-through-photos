@@ -48,7 +48,7 @@ To add a custom workflow or swap agents, define a `WorkflowSpec` in `step_throug
 
 | Skill | Version | Path |
 | --- | --- | --- |
-| `nano-banana-3` | `1.0.0` | [`.agents/skills/nano-banana-3/SKILL.md`](.agents/skills/nano-banana-3/SKILL.md) |
+| `nano-banana-3` | `1.1.0` | [`.agents/skills/nano-banana-3/SKILL.md`](.agents/skills/nano-banana-3/SKILL.md) |
 
 ## Project Structure
 

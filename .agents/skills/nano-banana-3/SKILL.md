@@ -1,6 +1,6 @@
 ---
 name: nano-banana-3
-version: "1.0.0"
+version: "1.1.0"
 description: >-
   Expert guide and reusable patterns for Google's Nano Banana 3 (`gemini-nano-banana-3`)
   multimodal image generation, editing, clean-plate person removal, layer decomposition,
@@ -127,5 +127,6 @@ def extract_image_bytes(interaction) -> bytes | None:
 ## Quality Guardrails & Common Pitfalls
 
 - **Never omit the unannotated original**: Passing only a crosshair-annotated photo risks leaking magenta crosshair pixels into the output. Always pass `[original, crosshair_ref]` and explicitly forbid markers in the output.
-- **Lock non-subject pixels in prompts**: Explicitly state *"Keep EVERY OTHER person, object, camera angle, and lighting identical to the first image"* — otherwise the model may subtly re-pose bystanders, causing visible jumps when Omni 1.2 interpolates from clean plate to original photo.
-- **Verify clean plates before video generation**: In automated QA, verify (1) the target person is fully removed with no ghost limbs or leftover shadows, and (2) background/bystander regions outside the subject bounding box have high structural similarity to the original photo.
+- **Always remove the target person's held props too**: Explicitly list hand-held or carried items belonging exclusively to the removed person (wine glass, diploma, keys, bag) so clean plates don't leave floating or extra props behind when the subject re-enters.
+- **Exit directly to the empty clean plate (`P_i -> C_i`)**: For frozen-world video exits in Omni 1.2, ending on the empty clean plate (subject walks off-screen) avoids duplicate-person hallucinations far better than moving the subject to a second spot inside the same frame.
+- **Lock non-subject pixels in prompts**: Explicitly state *"Keep EVERY OTHER person, object, camera angle, and lighting identical to the first image"* and run an automated Gemini 4 clean-plate QA audit with 1x targeted retry before video generation.

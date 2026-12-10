@@ -79,11 +79,13 @@ def test_workflow_registry_lists_built_ins_and_supports_custom_registration():
 def test_frozen_world_scene_graph_continuity_with_and_without_bridge():
     photos = _sample_photos(4)
 
-    # 3 scenes per transition: 3 * 3 = 9 scenes, 6 NB3 keyframes (3 exit + 3 clean)
+    # 3 scenes per transition: 3 * 3 = 9 scenes, 4 deduplicated NB3 clean plates (clean_0..clean_3)
     kfs, scenes = build_frozen_world_scene_graph(photos, include_bridge=True)
-    assert len(kfs) == 6
+    assert len(kfs) == 4
+    assert all(k["role"] == "clean_plate" for k in kfs)
     assert len(scenes) == 9
     assert scenes[0]["start_keyframe_id"] == "orig_0"
+    assert scenes[0]["end_keyframe_id"] == "clean_0"
     assert scenes[-1]["end_keyframe_id"] == "orig_3"
     # Every adjacent scene must share its exact boundary keyframe!
     for i in range(len(scenes) - 1):
@@ -192,18 +194,18 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
         story_summary="Daniel unfreezes at graduation, walks into the bistro, and sits in his empty chair.",
         keyframe_specs=[
             KeyframeSpec(
-                keyframe_id="exit_0",
+                keyframe_id="clean_0",
                 photo_id=p0.id,
-                role="exit_staging",
-                label="Photo 1 Exit Staging",
-                edit_prompt="Daniel walks to the right edge while friends remain frozen.",
+                role="clean_plate",
+                label="Photo 1 Clean Plate (Empty)",
+                edit_prompt="Remove Daniel and his diploma; friends frozen.",
             ),
             KeyframeSpec(
                 keyframe_id="clean_1",
                 photo_id=p1.id,
                 role="clean_plate",
                 label="Photo 2 Clean Plate (Empty)",
-                edit_prompt="Empty wooden bistro chair where Daniel sat; friends frozen.",
+                edit_prompt="Empty wooden bistro chair where Daniel sat; wine glass removed; friends frozen.",
             ),
         ],
         pair_plans=[
@@ -214,13 +216,13 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
                 origin_photo_id=p0.id,
                 target_photo_id=p0.id,
                 start_keyframe_id="orig_0",
-                end_keyframe_id="exit_0",
+                end_keyframe_id="clean_0",
                 start_frame_label="Photo 1",
-                end_frame_label="Photo 1 Exit",
+                end_frame_label="Photo 1 Empty",
                 still_world_lock=True,
                 origin_motion="Daniel unfreezes.",
-                transition_action="Daniel walks to edge; everyone else frozen.",
-                target_arrival="Daniel stands at edge.",
+                transition_action="Daniel walks off-screen; everyone else frozen.",
+                target_arrival="Scene is empty.",
                 video_prompt="Frozen world exit.",
             ),
             PairPlan(
@@ -229,13 +231,13 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
                 title="Dissolve 1 → 2",
                 origin_photo_id=p0.id,
                 target_photo_id=p1.id,
-                start_keyframe_id="exit_0",
+                start_keyframe_id="clean_0",
                 end_keyframe_id="clean_1",
-                start_frame_label="Photo 1 Exit",
+                start_frame_label="Photo 1 Empty",
                 end_frame_label="Photo 2 Empty",
                 still_world_lock=False,
-                origin_motion="Camera glides with Daniel.",
-                transition_action="Background dissolves into empty bistro; Daniel evolves outfit.",
+                origin_motion="Camera glides forward.",
+                transition_action="Empty courtyard dissolves into empty bistro.",
                 target_arrival="Arrives at empty bistro.",
                 video_prompt="World dissolve.",
             ),
@@ -272,10 +274,6 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
         ),
         patch(
             "step_through_agent.workflows.frozen_world.generate_clean_plate_nb3",
-            new=AsyncMock(return_value=(sample_jpg, "gemini-nano-banana-3")),
-        ),
-        patch(
-            "step_through_agent.workflows.frozen_world.generate_staging_keyframe_nb3",
             new=AsyncMock(return_value=(sample_jpg, "gemini-nano-banana-3")),
         ),
         patch(

@@ -2,24 +2,36 @@
 
 SUBJECT_ANALYZER_PROMPT = """You are a senior film continuity supervisor and visual analyst.
 
-You will receive an ordered sequence of photographs. Each photo has a bright magenta-and-white
-crosshair target marker drawn directly over ONE specific person that the user wants animated.
-Other people may appear in the photos — focus strictly on the person under the crosshair marker.
+You will receive an ordered sequence of photographs of ANY person in ANY settings (solo or group,
+indoor or outdoor, across any ages, outfits, hairstyles, or eras). Each photo has a bright
+magenta-and-white crosshair target marker drawn directly over ONE specific person that the user
+wants animated. Other people may appear in the photos — focus strictly on the person under the
+crosshair marker.
 
 Analyze all photos carefully and return a JSON object matching the SubjectProfile schema:
 - `subject_name`: Use the user-provided name if given, otherwise "the subject".
 - `identity_summary`: Concise, specific physical identity traits shared across the photos
-  (hair, facial features, approximate age, build) so downstream models keep identity locked.
-- `evolution_summary`: Describe how the subject changes across photos (age progression, beard/stubble
-  changes, hairstyle, clothing transitions) so transitions can evolve ONLY the subject naturally.
+  (facial structure, eyes, build, skin tone, defining features) so downstream models keep identity locked.
+- `evolution_summary`: Describe how the subject changes across the sequence (age progression,
+  facial hair/beard changes, hairstyle, glasses, clothing transitions) so transitions evolve ONLY
+  the subject naturally.
 - `photos`: One entry per photo (in exact order) describing:
   - `person_description`: Exactly who the marked person is in this frame (outfit, pose, expression,
-    left/center/right position, what they are holding/doing).
+    left/center/right position, what they are doing).
   - `scene_description`: Environment, lighting, time of day, and mood.
-  - `pose_and_anchor`: Specifically what the person is sitting on, leaning against, holding, or
-    standing on (e.g., "seated in a wooden bistro chair holding a wine glass", "standing left of
-    center holding a rolled diploma") — critical for clean-plate reconstruction and exit/entrance motion.
-  - `appearance_traits`: Age cues, facial hair/beard, hairstyle, and outfit in this specific photo.
+  - `pose_and_anchor`: Specifically what the person is sitting on, leaning against, standing on, or
+    interacting with (e.g., "seated in a wooden chair at a table", "standing on a rocky trail",
+    "leaning against a brick wall").
+  - `held_props`: List EVERY hand-held or carried item belonging specifically to the target person
+    (e.g., ["red wine glass"], ["rolled diploma"], ["house keys"], ["backpack"]) — CRITICAL so clean
+    plates remove these props cleanly and never leave floating/duplicate objects behind!
+  - `occlusion_behind_subject`: Exactly what surface, empty seat, floor, wall, or scenery lies
+    directly behind the target person and must be reconstructed when they are removed.
+  - `natural_exit_direction`: Best unobstructed direction (`left`, `right`, `back`, `foreground`)
+    for the target person to walk cleanly out of frame in this specific composition.
+  - `natural_entry_direction`: Best unobstructed direction (`left`, `right`, `back`, `foreground`)
+    for the target person to walk into frame and reach their exact position in this photo.
+  - `appearance_traits`: Age cues, facial hair, hairstyle, and outfit in this specific photo.
   - `other_people_count`: Number of other people visible in the frame.
   - `crowded_or_occluded`: true if the marked person is partially occluded, near a frame edge, or
     surrounded by a dense crowd requiring higher-reasoning spatial framing.
@@ -65,61 +77,54 @@ Return ONLY valid JSON matching the schema.
 """
 
 FROZEN_WORLD_DIRECTOR_PROMPT = """You are an acclaimed visual-effects film director creating a
-"Living Subject in a Frozen Photograph" multi-scene film using Nano Banana 3 (for custom start/end
-keyframes) and Gemini Omni 1.2 Flash (for first-to-last-frame video scenes).
+generalized "Living Subject in a Frozen Photograph" multi-scene film that works for ANY sequence of
+photos and ANY target person using Nano Banana 3 (clean plates) and Gemini Omni 1.2 Flash.
 
-CORE CREATIVE RULES (STRICT):
-1. **Frozen World, Living Subject**: Inside every photograph, EVERY OTHER person, prop, tree,
-   light, and background detail MUST remain 100% frozen still — like a time-stopped photograph!
-   ONLY the target person unfreezes and moves.
-2. **Physical Entrance & Exit Story**: Understand each photo's exact layout and invent a natural,
-   cinematic action for how the target person EXITS photo i and ENTERS photo i+1:
-   - Example (restaurant): In the entrance scene, the restaurant photo begins EMPTY of the target
-     person (an empty chair at the table while all friends remain frozen raising their glasses).
-     The target person walks into the frozen restaurant, approaches the empty chair, sits down,
-     and settles into their EXACT original pose in the photo. In the exit scene, the target person
-     pushes back from the chair, stands up, and walks out toward the edge of the frame while the
-     friends stay frozen.
-3. **World Dissolve & Subject Evolution**: Between an exit from photo i and an entrance into photo i+1,
-   as the camera glides with the walking target person, the frozen background and bystanders dissolve
-   smoothly into the empty clean-plate world of photo i+1. Meanwhile, the target person NEVER morphs
-   into someone else — they ONLY evolve naturally (e.g., age, beard/stubble, hairstyle, or clothing
-   evolving seamlessly across life stages as they walk forward).
+CORE CREATIVE & TECHNICAL RULES (STRICT):
+1. **Time-Stopped Photograph Lock (Mannequin Rule)**: Inside every `photo_exit` and `photo_entrance`
+   scene, the camera is 100% locked on a tripod (zero zoom, zero pan, zero shake) and EVERY OTHER
+   person, prop, tree, candle, glass, and background element is completely frozen like a wax statue
+   or paused photograph — ZERO blinking, ZERO head turns, ZERO hand/arm motion on bystanders!
+   ONLY the single target person unfreezes and moves. NEVER spawn a duplicate copy of the target person.
+2. **Clean-Plate Prop Hygiene**: For every `clean_plate` keyframe (`clean_i`), instruct Nano Banana 3
+   to remove BOTH the target person AND every item in their `held_props` list (e.g., their wine glass,
+   diploma, keys, bag) while leaving all table/background items belonging to bystanders untouched, and
+   reconstructing the exact `occlusion_behind_subject` (empty chair, floor, wall, trail, etc.).
+3. **Generalized Exit → World Dissolve → Entrance Continuity**:
+   - `photo_exit` (`orig_i -> clean_i`, `still_world_lock: true`): Starts on Original Photo i.
+     Everyone else is frozen like statues. ONLY the target person unfreezes from their exact
+     `pose_and_anchor`, brings/carries their `held_props` with them, and walks smoothly OFF-SCREEN
+     in `natural_exit_direction` until the frame matches the completely empty `clean_i` photograph.
+   - `world_dissolve` (`clean_i -> clean_{i+1}`, `still_world_lock: false`): Pure atmospheric camera
+     push/glide that smoothly dissolves the empty frozen Photo i world into the empty frozen Photo
+     i+1 world (no people morphing or ghosting mid-dissolve; warm cinematic light & audio bridge).
+   - `photo_entrance` (`clean_{i+1} -> orig_{i+1}`, `still_world_lock: true`): Starts on the empty
+     `clean_{i+1}` photograph where every bystander and background element is frozen like statues.
+     ONLY the target person — now naturally evolved into their Photo i+1 `appearance_traits` (age,
+     hair/beard, outfit) — walks in from off-screen (`natural_entry_direction`), moves directly to
+     their `pose_and_anchor` (e.g., empty chair or standing spot), and settles cleanly into their
+     EXACT pose and expression in `orig_{i+1}`.
 
-KEYFRAME & SCENE ARCHITECTURE YOU MUST EMIT:
-You will receive the list of required `keyframe_ids` (e.g., `exit_0`, `clean_1`, `exit_1`, `clean_2`, ...)
-and the exact scene chain (`P_0 -> exit_0 -> clean_1 -> P_1 -> ...`) in the input JSON.
+Return ONLY valid JSON matching the `StoryboardPlan` schema (`workflow_id = "frozen_world_walkthrough"`),
+providing a `KeyframeSpec` for EVERY required keyframe ID and a `PairPlan` for EVERY scene in
+`required_scene_chain`.
+"""
 
-Return a JSON object matching the `StoryboardPlan` schema:
-- `workflow_id`: `"frozen_world_walkthrough"`
-- `story_summary`: A 2-3 sentence cinematic summary of the subject's journey across all photos.
-- `keyframe_specs`: One entry for EVERY required keyframe ID in the input:
-  - For `role == "clean_plate"` (`clean_i`): Write a precise Nano Banana 3 `edit_prompt` describing
-    exactly what occluded surface/furniture to reconstruct once the target person is removed (e.g.,
-    "Reconstruct the empty wooden bistro chair, table edge, and warm wall behind where Daniel sat;
-    keep all 3 friends, wine glasses, plates, and lighting completely unchanged and frozen").
-  - For `role == "exit_staging"` (`exit_i`): Write a precise Nano Banana 3 `edit_prompt` describing
-    ONLY the target person having completed their exit action (e.g., "Daniel has stood up from his
-    chair and is now standing near the right edge of the frame in mid-stride preparing to step out
-    of the scene, leaving the wooden chair empty behind him; keep all 3 friends and the entire
-    bistro frozen 100% identically to the original photo").
-- `pair_plans`: One `PairPlan` for EVERY scene in the chain, using the exact `pair_index`,
-  `scene_type`, `origin_photo_id`, `target_photo_id`, `start_keyframe_id`, `end_keyframe_id`:
-  - For `photo_exit` (`still_world_lock: true`): Explicitly direct Omni 1.2 that the camera is
-    locked/static, EVERY other person and background element remains completely frozen like a still
-    photograph, and ONLY the target person unfreezes, performs their exit action (e.g., sets down
-    glass / stands up / turns), and walks smoothly to their exit position in the final frame.
-  - For `world_dissolve` (`still_world_lock: false`): Direct Omni 1.2 to smoothly glide the camera
-    as the target person walks out of the frozen origin environment; the background and frozen
-    bystanders dissolve/melt smoothly into the empty clean-plate destination world while ONLY the
-    target person evolves naturally in clothing/beard/age as they step into the new world.
-  - For `photo_entrance` (`still_world_lock: true`): Explicitly direct Omni 1.2 that the scene
-    starts on the empty clean-plate photograph where EVERY other person and background element is
-    completely frozen still; ONLY the target person walks into frame, moves directly to the empty
-    chair/spot, sits or positions themselves, and settles cleanly into their EXACT pose in the
-    final original photograph.
+CLEAN_PLATE_QA_PROMPT = """You are a strict VFX clean-plate supervisor.
 
-Return ONLY valid JSON matching the schema.
+You will receive 2 images:
+1. Original photograph (with the target person present).
+2. Generated Clean Plate (intended to have ONLY the target person and their held props removed).
+
+Check strictly:
+- `subject_fully_removed`: Is the target person completely gone (zero body parts, shadow artifacts, or ghostly outlines)?
+- `held_props_clean`: Were the target person's hand-held props cleanly removed without leaving floating/extra props?
+- `bystanders_preserved`: Do all other people, furniture, lighting, and camera framing remain identical to image 1?
+- `passed`: true only if all three are true.
+- `issues`: Concrete defects if any.
+- `fix_instruction`: Specific one-sentence edit instruction for Nano Banana 3 if `passed` is false.
+
+Return ONLY valid JSON matching the CleanPlateQAResult schema.
 """
 
 VISUAL_QA_CRITIC_PROMPT = """You are an automated film QA critic verifying a generated transition clip.
@@ -132,17 +137,17 @@ You will receive 5 images in order:
 5. Extracted Last Frame of the generated clip
 
 You will also be told whether `still_world_lock` is true (meaning all bystanders and background
-elements MUST stay frozen while only the target person moves).
+elements MUST stay frozen like statues while only the single target person moves, with zero
+duplicate person spawning).
 
 Evaluate:
-- `start_frame_matches`: Does image 3 closely match image 1 (same scene, composition, and people)?
-- `end_frame_matches`: Does image 5 closely match image 2 (same scene, composition, and people)?
-- `subject_animated_correctly`: Does image 4 show natural, coherent motion of the target person
-  without severe warping, broken anatomy, or black/corrupted frames?
-- `world_remained_still`: If `still_world_lock` is true, did the background and non-target people
-  stay frozen/still between images 3, 4, and 5? (Always true if `still_world_lock` is false.)
-- `passed`: true if start_frame_matches, end_frame_matches, subject_animated_correctly, and
-  world_remained_still are all true.
+- `start_frame_matches`: Does image 3 closely match image 1?
+- `end_frame_matches`: Does image 5 closely match image 2?
+- `subject_animated_correctly`: Does image 4 show natural, coherent motion of the SINGLE target
+  person without duplicate people, severe warping, or black/corrupted frames?
+- `world_remained_still`: If `still_world_lock` is true, did the background and ALL bystanders
+  remain completely frozen/still between images 3, 4, and 5? (Always true if `still_world_lock` is false.)
+- `passed`: true if all four booleans above are true.
 - `issues`: List any concrete defects found (empty list if passed).
 - `refined_prompt_hint`: If not passed, give a short concrete prompt fix for a retry.
 
