@@ -11,7 +11,9 @@ AspectRatio = Literal["16:9", "9:16"]
 NanoBananaMode = Literal["auto", "pro"]
 NanoBananaTier = Literal["none", "nano_banana_2_1", "nano_banana_pro", "nano_banana_3"]
 WorkflowId = str
-SceneType = Literal["direct_transition", "photo_exit", "world_dissolve", "photo_entrance"]
+SceneType = Literal[
+    "direct_transition", "photo_exit", "world_dissolve", "world_morph", "photo_entrance"
+]
 KeyframeRole = Literal["original", "clean_plate", "exit_staging", "entrance_staging"]
 PairStatus = Literal[
     "queued",
@@ -83,11 +85,19 @@ class PhotoAnalysis(BaseModel):
     )
     natural_exit_direction: Literal["left", "right", "back", "foreground"] = Field(
         default="right",
-        description="Clearest unobstructed direction for the target person to walk off-screen.",
+        description="Clearest unobstructed architectural direction (open aisle, doorway, foreground edge) for the subject to walk away.",
     )
     natural_entry_direction: Literal["left", "right", "back", "foreground"] = Field(
         default="left",
-        description="Clearest unobstructed direction for the target person to walk in from off-screen.",
+        description="Clearest unobstructed architectural direction (corridor, open doorway, foreground walkway) for the subject to walk in.",
+    )
+    exit_path_description: str = Field(
+        default="",
+        description="Specific physically plausible exit route in this photo (e.g. 'step back from the wooden cafe chair and walk along the open foreground aisle past the left table edge', avoiding walking between seated people or into walls).",
+    )
+    entry_path_description: str = Field(
+        default="",
+        description="Specific physically plausible entry route in this photo (e.g. 'walk forward along the open white gallery corridor from the sunlit entrance on the right toward center-right').",
     )
     appearance_traits: str = Field(
         default="",
@@ -190,12 +200,15 @@ class StoryboardPlan(BaseModel):
 
 
 class ClipQAResult(BaseModel):
-    """Visual QA assessment of a generated transition clip."""
+    """Full-video QA assessment of a generated Omni 1.2 clip."""
 
     pair_index: int
     passed: bool
     start_frame_matches: bool = True
     end_frame_matches: bool = True
+    natural_action_and_path: bool = True
+    camera_follows_subject: bool = True
+    clean_morph_not_dissolve: bool = True
     subject_animated_correctly: bool = True
     world_remained_still: bool = True
     issues: list[str] = Field(default_factory=list)
@@ -248,6 +261,7 @@ class GenerationConfig(BaseModel):
     style_prompt: str = Field(default="", max_length=400)
     enable_visual_qa: bool = True
     include_world_dissolve_bridge: bool = True
+    enable_camera_flash: bool = True
 
 
 class ProjectState(BaseModel):
@@ -291,10 +305,9 @@ def estimate_pipeline_duration_sec(
     direct_sec = 10.0
 
     if is_frozen:
-        num_clean_plates = num_photos if config.include_world_dissolve_bridge else num_pairs
-        clean_plate_waves = math.ceil(num_clean_plates / parallel)
-        prep_sec = clean_plate_waves * (38.0 if config.enable_visual_qa else 26.0)
-        scenes_per_pair = 3 if config.include_world_dissolve_bridge else 2
+        num_staging_kfs = 2 * num_pairs if config.include_world_dissolve_bridge else 0
+        prep_sec = (math.ceil(num_staging_kfs / parallel) * 28.0) if num_staging_kfs else 6.0
+        scenes_per_pair = 3 if config.include_world_dissolve_bridge else 1
     else:
         prep_sec = 10.0
         scenes_per_pair = 1

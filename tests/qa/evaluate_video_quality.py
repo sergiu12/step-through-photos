@@ -85,17 +85,19 @@ def evaluate_video(
     client = create_genai_client(settings)
 
     rubric_prompt = (
-        f"You are a strict film QA evaluator grading a '{workflow_id}' multi-scene video.\n"
+        f"You are a film QA evaluator grading a '{workflow_id}' multi-scene video.\n"
         "Watch the entire video carefully (including audio) and score each rubric dimension from 0 to 10:\n"
         "1. subject_isolation_score: In photo scenes, is the pinned person the ONLY one moving while "
-        "bystanders and background remain frozen/still? (For direct_pair_transition, grade subject prominence.)\n"
-        "2. entrance_exit_fidelity_score: Do scenes cleanly start/end on target photos and (for frozen_world_walkthrough) "
-        "show empty clean plates (e.g., empty chair) before the subject enters and settles into their exact pose?\n"
-        "3. identity_evolution_score: Is the subject's face unmistakably the same person throughout, evolving "
-        "naturally in clothing/age/beard without swapping identities?\n"
-        "4. stitch_and_motion_smoothness_score: Are transitions and stitch junctions smooth without awkward "
-        "pauses, ghosting, or warped props?\n"
-        "5. audio_coherence_score: Does the synchronized audio match each environment with smooth crossfades?\n"
+        "bystanders and background remain frozen/still like a living photograph? (For direct_pair_transition, grade subject prominence.)\n"
+        "2. entrance_exit_fidelity_score: Does the subject exit and enter each scene along natural, unobstructed "
+        "walkways/aisles with continuous camera tracking (never teleporting or squeezing through people), "
+        "settling cleanly into each real input photograph punctuated by a bright camera flash?\n"
+        "3. identity_evolution_score: Is the subject's face unmistakably the same person throughout, morphing "
+        "naturally in clothing/hair/beard/props across environments without swapping identities?\n"
+        "4. stitch_and_motion_smoothness_score: Are 3D environment morphs, camera flashes, and stitch junctions "
+        "smooth and cinematic without jarring freezes or warped props?\n"
+        "5. audio_coherence_score: Does the synchronized audio (ambient room tone, footsteps, shutter clicks on flashes) "
+        "match each environment with smooth crossfades?\n"
         f"Set `passed = true` if `overall_score >= {min_score}` and there are no severe visual defects.\n"
         "Return ONLY valid JSON matching the VideoQualityReport schema."
     )

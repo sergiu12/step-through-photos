@@ -214,40 +214,53 @@ async def generate_staging_keyframe_nb3(
     original_image_bytes: bytes,
     pin: SubjectPin | None,
     edit_prompt: str,
+    held_props: list[str] | None = None,
     next_photo_bytes: bytes | None = None,
     aspect_ratio: AspectRatio = "16:9",
     image_size: str = "2K",
     settings: Settings | None = None,
 ) -> tuple[bytes, str]:
-    """Generate an optional custom staging keyframe with Nano Banana 3 (`thinking_level="high"`)."""
+    """Generate a continuous follow-cam exit/entrance staging keyframe with Nano Banana 3.
+
+    Repositions ONLY the pinned target person along a natural open architectural path
+    (reconstructing their vacated original seat/spot cleanly so a single instance of
+    the subject appears in the frame) while keeping all bystanders frozen. Includes
+    a max-6 safety-filter prompt-rephrase retry loop.
+    """
     cfg = settings or get_settings()
     model_id = cfg.nano_banana_3_model
     client = create_genai_client(cfg)
+    props = held_props or []
+    props_clause = (
+        f"Their previously held items ({', '.join(props)}) are naturally carried with them or set aside cleanly so the vacated spot is clear. "
+        if props
+        else ""
+    )
 
     orig_b64 = base64.b64encode(original_image_bytes).decode("utf-8")
-    input_parts: list[dict[str, str]] = [
-        {
-            "type": "text",
-            "text": (
-                "Edit the FIRST photograph so that EVERY OTHER person and the entire background "
-                "remain 100% frozen and identical to the first photograph, while ONLY the target "
-                "person has moved as described below. "
-                + (
-                    "The SECOND image has a magenta crosshair identifying the target person — "
-                    "NEVER draw any crosshair or marker in the output. "
-                    if pin
-                    else ""
-                )
-                + f"{edit_prompt} "
-                "Preserve their exact facial identity and lighting, and keep all other people "
-                "completely unchanged."
-            ),
-        },
-        {"type": "image", "data": orig_b64, "mime_type": "image/jpeg"},
+    base_prompt = (
+        "Edit the FIRST photograph into a photorealistic cinematic staging frame where ONLY the "
+        "single target person has moved to a new position along an open walkable path, while their "
+        "original seat or standing spot is cleanly reconstructed as empty and unoccupied. "
+        + (
+            "The SECOND image contains a magenta crosshair solely to identify the target person; "
+            "render a clean, natural photograph completely free of any markers or overlays. "
+            if pin
+            else ""
+        )
+        + f"{edit_prompt} {props_clause}"
+        "Keep every other person in the scene completely frozen in their exact original pose, "
+        "expression, and wardrobe, matching the original photograph's lighting, color grade, and "
+        "photorealism. Depict exactly one instance of the target person in natural mid-stride "
+        "posture with their exact facial identity preserved."
+    )
+
+    image_parts: list[dict[str, str]] = [
+        {"type": "image", "data": orig_b64, "mime_type": "image/jpeg"}
     ]
     if pin is not None:
         ref_bytes = draw_pin_overlay(original_image_bytes, pin)
-        input_parts.append(
+        image_parts.append(
             {
                 "type": "image",
                 "data": base64.b64encode(ref_bytes).decode("utf-8"),
@@ -255,7 +268,7 @@ async def generate_staging_keyframe_nb3(
             }
         )
     if next_photo_bytes is not None:
-        input_parts.append(
+        image_parts.append(
             {
                 "type": "image",
                 "data": base64.b64encode(next_photo_bytes).decode("utf-8"),
@@ -263,20 +276,55 @@ async def generate_staging_keyframe_nb3(
             }
         )
 
-    def _call() -> object:
-        return client.interactions.create(
-            model=model_id,
-            input=input_parts,
-            generation_config={"thinking_level": "high"},
-            response_format={
-                "type": "image",
-                "aspect_ratio": aspect_ratio,
-                "image_size": image_size,
-            },
-        )
+    max_safety = max(0, cfg.max_safety_retries)
+    active_prompt = base_prompt
+    out_bytes: bytes | None = None
 
-    interaction = await run_with_retry(_call, attempts=3, label=f"nb3_staging({model_id})")
-    out_bytes = _extract_image_bytes_from_interaction(interaction)
+    for safety_attempt in range(max_safety + 1):
+        parts_for_attempt = [{"type": "text", "text": active_prompt}, *image_parts]
+
+        def _call(p: list[dict[str, str]] = parts_for_attempt) -> object:
+            return client.interactions.create(
+                model=model_id,
+                input=p,
+                generation_config={"thinking_level": "high"},
+                response_format={
+                    "type": "image",
+                    "aspect_ratio": aspect_ratio,
+                    "image_size": image_size,
+                },
+            )
+
+        try:
+            interaction = await asyncio.to_thread(_call)
+        except Exception as exc:
+            if is_safety_filter_error(exc) and safety_attempt < max_safety:
+                next_retry = safety_attempt + 1
+                logger.warning(
+                    "Nano Banana 3 staging hit safety filter (retry %d/%d); rephrasing neutrally.",
+                    next_retry,
+                    max_safety,
+                )
+                active_prompt = await rephrase_prompt_for_safety(
+                    active_prompt, retry_number=next_retry, settings=cfg
+                )
+                await asyncio.sleep(1.0)
+                continue
+            if is_safety_filter_error(exc):
+                raise
+            interaction = await run_with_retry(
+                _call, attempts=2, label=f"nb3_staging({model_id})"
+            )
+
+        out_bytes = _extract_image_bytes_from_interaction(interaction)
+        if out_bytes:
+            break
+        if safety_attempt < max_safety:
+            active_prompt = await rephrase_prompt_for_safety(
+                active_prompt, retry_number=safety_attempt + 1, settings=cfg
+            )
+            await asyncio.sleep(1.0)
+
     if not out_bytes:
         raise RuntimeError(f"Nano Banana 3 ({model_id}) returned no image bytes for staging frame.")
 

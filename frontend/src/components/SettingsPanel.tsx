@@ -1,4 +1,5 @@
 import {
+  Camera,
   CheckCircle2,
   Circle,
   Clock,
@@ -40,7 +41,7 @@ export function SettingsPanel({
   const pinnedCount = photos.filter((p) => p.pin !== null).length;
   const pairCount = Math.max(0, photos.length - 1);
   const isFrozenWorld = config.workflow_id === "frozen_world_walkthrough";
-  const scenesPerPair = isFrozenWorld ? (config.include_world_dissolve_bridge ? 3 : 2) : 1;
+  const scenesPerPair = isFrozenWorld ? (config.include_world_dissolve_bridge ? 3 : 1) : 1;
   const sceneCount = pairCount * scenesPerPair;
   const ready = photos.length >= 2 && pinnedCount === photos.length && !isGenerating;
   const estimatedDuration = sceneCount * config.clip_duration_sec;
@@ -100,7 +101,7 @@ export function SettingsPanel({
         <label className="flex cursor-pointer items-center justify-between rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-3 py-2">
           <span className="flex items-center gap-2 text-[11px] text-indigo-200">
             <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-            World-Dissolve Evolution Bridge (3 scenes/pair)
+            3D Follow-Cam Morph Bridge (3 scenes/pair)
           </span>
           <input
             type="checkbox"
@@ -220,15 +221,33 @@ export function SettingsPanel({
       <label className="flex cursor-pointer items-center justify-between rounded-lg border border-white/10 bg-zinc-950/70 px-3 py-2">
         <span className="flex items-center gap-2 text-xs text-zinc-300">
           <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          Gemini 4 Visual QA Critic
+          Gemini 4 Full-Video QA &amp; Auto-Rewrite
         </span>
         <input
           type="checkbox"
+          data-testid="visual-qa-toggle"
           checked={config.enable_visual_qa}
           onChange={(e) =>
             onChangeConfig({ ...config, enable_visual_qa: e.target.checked })
           }
           className="h-4 w-4 accent-emerald-500"
+        />
+      </label>
+
+      {/* Deterministic Camera Flash Toggle */}
+      <label className="flex cursor-pointer items-center justify-between rounded-lg border border-white/10 bg-zinc-950/70 px-3 py-2">
+        <span className="flex items-center gap-2 text-xs text-zinc-300">
+          <Camera className="h-4 w-4 text-amber-400" />
+          Camera Flash on Real Photos
+        </span>
+        <input
+          type="checkbox"
+          data-testid="camera-flash-toggle"
+          checked={config.enable_camera_flash ?? true}
+          onChange={(e) =>
+            onChangeConfig({ ...config, enable_camera_flash: e.target.checked })
+          }
+          className="h-4 w-4 accent-amber-500"
         />
       </label>
 

@@ -31,7 +31,7 @@ export interface WorkflowMetadata {
 
 export interface PairProgress {
   pair_index: number;
-  scene_type?: "direct_transition" | "photo_exit" | "world_dissolve" | "photo_entrance";
+  scene_type?: "direct_transition" | "photo_exit" | "world_dissolve" | "world_morph" | "photo_entrance";
   title?: string;
   origin_photo_id: string;
   target_photo_id: string;
@@ -58,6 +58,7 @@ export interface GenerationConfig {
   style_prompt: string;
   enable_visual_qa: boolean;
   include_world_dissolve_bridge: boolean;
+  enable_camera_flash: boolean;
 }
 
 export interface ProjectState {
@@ -106,9 +107,12 @@ export function estimatePipelineDurationSec(
   let prepSec = 10;
   let scenesPerPair = 1;
   if (isFrozen) {
-    const numCleanPlates = config.include_world_dissolve_bridge ? numPhotos : numPairs;
-    prepSec = Math.ceil(numCleanPlates / parallel) * (config.enable_visual_qa ? 38 : 26);
-    scenesPerPair = config.include_world_dissolve_bridge ? 3 : 2;
+    const numStagingKeyframes = config.include_world_dissolve_bridge ? 2 * numPairs : 0;
+    prepSec =
+      numStagingKeyframes > 0
+        ? Math.ceil(numStagingKeyframes / parallel) * 28
+        : 6;
+    scenesPerPair = config.include_world_dissolve_bridge ? 3 : 1;
   }
   const totalScenes = numPairs * scenesPerPair;
   const clipWaves = Math.ceil(totalScenes / parallel);

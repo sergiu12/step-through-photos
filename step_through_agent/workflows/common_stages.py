@@ -16,13 +16,17 @@ from google.adk.events import Event
 from google.genai import types
 
 from step_through_agent.config import Settings
-from step_through_agent.prompts import SUBJECT_ANALYZER_PROMPT, VISUAL_QA_CRITIC_PROMPT
+from step_through_agent.prompts import (
+    POSITIVE_PROMPT_REWRITER_PROMPT,
+    SUBJECT_ANALYZER_PROMPT,
+    VISUAL_QA_CRITIC_PROMPT,
+)
 from step_through_agent.schemas import ClipQAResult, ProjectState, SubjectProfile
 from step_through_agent.tools.genai_client import create_genai_client, run_with_retry
 from step_through_agent.tools.image_prep import draw_pin_overlay
 from step_through_agent.tools.storage import StorageBackend
 from step_through_agent.tools.video_gen import generate_pair_clip_omni
-from step_through_agent.tools.video_stitcher import extract_qa_frames, probe_video, stitch_clips
+from step_through_agent.tools.video_stitcher import probe_video, stitch_clips
 from step_through_agent.workflows.base import get_runtime, load_project, save_and_notify, text_event
 
 logger = logging.getLogger(__name__)
@@ -82,35 +86,28 @@ async def evaluate_clip_qa_with_gemini4(
     target_bytes: bytes,
     clip_bytes: bytes,
     still_world_lock: bool,
+    scene_type: str = "direct_transition",
+    scene_prompt: str = "",
     settings: Settings,
 ) -> ClipQAResult:
-    """Use Gemini 4 Neon to inspect extracted first/mid/last frames against origin & target."""
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp)
-        clip_path = tmp_dir / f"scene_{pair_index}.mp4"
-        clip_path.write_bytes(clip_bytes)
-        first_jpg, mid_jpg, last_jpg = await asyncio.to_thread(
-            extract_qa_frames, clip_path, tmp_dir / "frames"
-        )
-
+    """Use Gemini 4 Neon to watch the full generated MP4 video against origin & target keyframes."""
     client = create_genai_client(settings)
     parts: list[types.Part] = [
         types.Part(
             text=(
-                f"Scene index: {pair_index}. still_world_lock={still_world_lock}. "
-                "Compare the 5 frames below."
+                f"Scene index: {pair_index} | scene_type: {scene_type} | "
+                f"still_world_lock: {still_world_lock}.\n"
+                f"Prompt used to generate this clip: {scene_prompt or '(not provided)'}\n"
+                "Watch the full generated video clip below and compare it against the Expected "
+                "Origin Keyframe and Expected Target Keyframe."
             )
         ),
         types.Part(text="1. Expected Origin Keyframe:"),
         types.Part.from_bytes(data=origin_bytes, mime_type="image/jpeg"),
         types.Part(text="2. Expected Target Keyframe:"),
         types.Part.from_bytes(data=target_bytes, mime_type="image/jpeg"),
-        types.Part(text="3. Generated Clip First Frame:"),
-        types.Part.from_bytes(data=first_jpg, mime_type="image/jpeg"),
-        types.Part(text="4. Generated Clip Middle Frame:"),
-        types.Part.from_bytes(data=mid_jpg, mime_type="image/jpeg"),
-        types.Part(text="5. Generated Clip Last Frame:"),
-        types.Part.from_bytes(data=last_jpg, mime_type="image/jpeg"),
+        types.Part(text="3. Full Generated Video Clip (MP4):"),
+        types.Part.from_bytes(data=clip_bytes, mime_type="video/mp4"),
     ]
 
     def _call() -> Any:
@@ -129,6 +126,51 @@ async def evaluate_clip_qa_with_gemini4(
     result = ClipQAResult.model_validate_json(resp.text)
     result.pair_index = pair_index
     return result
+
+
+async def rewrite_scene_prompt_positively(
+    *,
+    original_prompt: str,
+    scene_type: str,
+    still_world_lock: bool,
+    qa_result: ClipQAResult,
+    settings: Settings,
+) -> str:
+    """Rewrite a QA-flagged scene prompt into strictly positive Omni 1.2 language."""
+    client = create_genai_client(settings)
+    issues_str = "; ".join(qa_result.issues) if qa_result.issues else "unnatural action or camera motion"
+    hint_str = qa_result.refined_prompt_hint or "Guide the subject along a clear open path with smooth follow-cam."
+    user_msg = (
+        f"Scene type: {scene_type}\n"
+        f"still_world_lock: {still_world_lock}\n"
+        f"Original prompt:\n{original_prompt}\n\n"
+        f"QA issues found:\n{issues_str}\n\n"
+        f"QA positive fix hint:\n{hint_str}\n\n"
+        "Rewrite the complete Omni 1.2 video prompt in strictly positive, affirmative language "
+        "following the 5-part Omni 1.2 structure."
+    )
+
+    def _call() -> Any:
+        return client.models.generate_content(
+            model=settings.reasoning_model,
+            contents=user_msg,
+            config=types.GenerateContentConfig(
+                system_instruction=POSITIVE_PROMPT_REWRITER_PROMPT,
+                temperature=0.25,
+            ),
+        )
+
+    try:
+        resp = await run_with_retry(_call, attempts=2, label="gemini4_positive_prompt_rewriter")
+        rewritten = (resp.text or "").strip().strip('"').strip("'")
+        if rewritten:
+            return rewritten
+    except Exception as exc:
+        logger.warning("Positive prompt rewriter failed; falling back to hint merge: %s", exc)
+
+    if qa_result.refined_prompt_hint:
+        return f"{original_prompt} {qa_result.refined_prompt_hint}"
+    return original_prompt
 
 
 class SubjectAnalyzerStage(BaseAgent):
@@ -151,22 +193,12 @@ class SubjectAnalyzerStage(BaseAgent):
             return
 
         project.status = "analyzing"
-        photo_ids = [p.id for p in sorted(project.photos, key=lambda p: p.order_index)]
-        if (
-            project.subject_profile is not None
-            and [a.photo_id for a in project.subject_profile.photos] == photo_ids
-        ):
-            msg = f"Reusing saved subject profile for '{project.subject_profile.subject_name}'."
-            await save_and_notify(ctx, project, storage, callback, msg)
-            yield text_event(self.name, msg)
-            return
-
         await save_and_notify(
             ctx,
             project,
             storage,
             callback,
-            f"Analyzing {len(project.photos)} photos & person pins with {settings.reasoning_model}...",
+            f"Analyzing {len(project.photos)} photos, open paths & person pins with {settings.reasoning_model}...",
         )
         profile = await analyze_subject_with_gemini4(project, storage, settings)
         project.subject_profile = profile
@@ -176,7 +208,7 @@ class SubjectAnalyzerStage(BaseAgent):
 
 
 class ParallelSceneClipGeneratorStage(BaseAgent):
-    """Shared ADK Stage: Dynamically fan out all planned scenes in parallel on Omni 1.2 + QA."""
+    """Shared ADK Stage: Dynamically fan out all planned scenes in parallel on Omni 1.2 + Full-Video QA."""
 
     async def _run_async_impl(
         self, ctx: InvocationContext
@@ -282,7 +314,7 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                             project,
                             storage,
                             callback,
-                            f"{label}: running Gemini 4 Neon visual QA...",
+                            f"{label}: running Gemini 4 Neon full-video QA (attempt {attempt + 1})...",
                         )
 
                     try:
@@ -292,6 +324,8 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                             target_bytes=target_bytes,
                             clip_bytes=video_bytes,
                             still_world_lock=plan.still_world_lock,
+                            scene_type=plan.scene_type,
+                            scene_prompt=prompt,
                             settings=settings,
                         )
                     except Exception as exc:
@@ -309,10 +343,16 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                             project,
                             storage,
                             callback,
-                            f"{label}: QA flagged {', '.join(qa_result.issues)}; retrying with refined prompt...",
+                            f"{label}: QA flagged {', '.join(qa_result.issues)}; rewriting prompt positively & regenerating...",
                         )
-                    if qa_result.refined_prompt_hint:
-                        prompt = f"{plan.video_prompt} IMPORTANT FIX: {qa_result.refined_prompt_hint}"
+                    prompt = await rewrite_scene_prompt_positively(
+                        original_prompt=prompt,
+                        scene_type=plan.scene_type,
+                        still_world_lock=plan.still_world_lock,
+                        qa_result=qa_result,
+                        settings=settings,
+                    )
+                    plan.video_prompt = prompt
 
                 assert best_bytes is not None
                 clip_key = f"projects/{project.id}/clips/pair_{scene_idx:03d}.mp4"
@@ -332,7 +372,7 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                     pair.qa_notes = (
                         "; ".join(qa_result.issues)
                         if qa_result and qa_result.issues
-                        else "Verified start/end keyframes & subject continuity."
+                        else "Verified natural action, follow-cam & morph continuity."
                     )
                     await save_and_notify(
                         ctx,
@@ -343,12 +383,12 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                     )
 
         await asyncio.gather(*(_generate_scene(i) for i in range(len(project.pairs))))
-        msg = f"All {len(project.pairs)} scenes generated in parallel."
+        msg = f"All {len(project.pairs)} scenes generated & verified in parallel."
         yield text_event(self.name, msg)
 
 
 class VideoStitcherStage(BaseAgent):
-    """Shared ADK Stage: Stitch all ordered scene clips seamlessly with FFmpeg + audio crossfade."""
+    """Shared ADK Stage: Stitch all ordered scene clips with deterministic camera flashes & audio crossfade."""
 
     async def _run_async_impl(
         self, ctx: InvocationContext
@@ -356,27 +396,70 @@ class VideoStitcherStage(BaseAgent):
         storage, callback, _ = get_runtime(ctx)
         project = load_project(ctx, storage)
         project.status = "stitching"
+        flash_msg = (
+            " + deterministic camera flashes on real photos"
+            if project.config.enable_camera_flash
+            else ""
+        )
         await save_and_notify(
             ctx,
             project,
             storage,
             callback,
-            f"Stitching {len(project.pairs)} clips with smooth audio crossfades...",
+            f"Stitching {len(project.pairs)} clips{flash_msg}...",
+        )
+
+        ordered_photos = sorted(project.photos, key=lambda p: p.order_index)
+        photo_by_id = {p.id: p for p in ordered_photos}
+        ordered_pairs = [
+            pair
+            for pair in sorted(project.pairs, key=lambda p: p.pair_index)
+            if pair.clip_storage_key
+        ]
+        plan_by_idx = (
+            {p.pair_index: p for p in project.storyboard.pair_plans}
+            if project.storyboard
+            else {}
         )
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             clip_paths = [
                 storage.materialize_to_path(pair.clip_storage_key, tmp_dir / "clips")
-                for pair in sorted(project.pairs, key=lambda p: p.pair_index)
+                for pair in ordered_pairs
                 if pair.clip_storage_key
             ]
+
+            flash_before_first: Path | None = None
+            flash_after: dict[int, Path] = {}
+            if project.config.enable_camera_flash and ordered_photos:
+                photos_dir = tmp_dir / "real_photos"
+                # Flash on the opening real input photo P_0
+                flash_before_first = storage.materialize_to_path(
+                    ordered_photos[0].storage_key, photos_dir
+                )
+                # Flash after every clip whose end frame lands on a real input photo (orig_k or direct_transition)
+                for clip_pos, pair in enumerate(ordered_pairs):
+                    plan = plan_by_idx.get(pair.pair_index)
+                    lands_on_real_photo = (
+                        (plan is not None and bool(plan.end_keyframe_id) and plan.end_keyframe_id.startswith("orig_"))
+                        or (plan is not None and plan.scene_type == "direct_transition")
+                        or (plan is None)
+                    )
+                    if lands_on_real_photo and pair.target_photo_id in photo_by_id:
+                        target_photo = photo_by_id[pair.target_photo_id]
+                        flash_after[clip_pos] = storage.materialize_to_path(
+                            target_photo.storage_key, photos_dir
+                        )
+
             out_path = tmp_dir / "final.mp4"
             probe = await asyncio.to_thread(
                 stitch_clips,
                 clip_paths,
                 out_path,
                 aspect_ratio=project.config.aspect_ratio,
+                flash_before_first_photo=flash_before_first,
+                flash_after_clip_indices=flash_after,
             )
             final_key = f"projects/{project.id}/final.mp4"
             storage.write_bytes(final_key, out_path.read_bytes(), content_type="video/mp4")

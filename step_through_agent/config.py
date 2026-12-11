@@ -43,7 +43,7 @@ class Settings:
     min_clip_duration_sec: int = 3
     max_clip_duration_sec: int = 10
     default_clip_duration_sec: int = 5
-    max_qa_retries: int = int(os.getenv("MAX_QA_RETRIES", "1"))
+    max_qa_retries: int = int(os.getenv("MAX_QA_RETRIES", "2"))
     max_safety_retries: int = int(os.getenv("MAX_SAFETY_RETRIES", "6"))
     aspect_ratio_tolerance: float = 0.06
 
@@ -67,6 +67,6 @@ def get_settings() -> Settings:
         gcs_bucket=os.getenv("GCS_BUCKET") or None,
         local_data_dir=os.getenv("LOCAL_DATA_DIR", "./data"),
         max_parallel_clips=int(os.getenv("MAX_PARALLEL_CLIPS", "4")),
-        max_qa_retries=int(os.getenv("MAX_QA_RETRIES", "1")),
+        max_qa_retries=int(os.getenv("MAX_QA_RETRIES", "2")),
         max_safety_retries=int(os.getenv("MAX_SAFETY_RETRIES", "6")),
     )

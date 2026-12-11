@@ -1,155 +1,194 @@
-"""System instructions & prompt builders for Gemini 4 reasoning agents across all workflows."""
+"""System instructions & prompt builders following Google Cloud Omni 1.2 video best practices.
 
-SUBJECT_ANALYZER_PROMPT = """You are a senior film continuity supervisor and visual analyst.
+Key Google Cloud Omni 1.2 / Veo guidelines baked into every director & rewriter prompt:
+1. 5-Part Modular Schema:
+   [Subject Anchor] + [Chronological Motion Beats] + [Professional Camera Trajectory]
+   + [Affirmative Lighting/Style & Static Tableau Bounds] + [Native Audio Sync].
+2. Strictly Positive / Affirmative Language: describe what IS happening and what fills the frame
+   rather than negative prohibitions ("no", "don't", "never", "without").
+3. Motion-Only Focus for Image-to-Video: keyframes already define static scenery, so prompts
+   concentrate on natural physical paths, continuous follow-cam trajectories, and 3D morphing.
+"""
+
+OMNI_1_2_BEST_PRACTICES_BLOCK = """
+OFFICIAL GOOGLE CLOUD OMNI 1.2 VIDEO GENERATION BEST PRACTICES (MANDATORY):
+1. Use the 5-Part Modular Prompt Schema for every `video_prompt`:
+   (a) Subject Anchor: Identify the single moving subject clearly by appearance and position.
+   (b) Chronological Motion Beats: Describe sequential physical action (e.g., "In the first two seconds..., in the final two seconds...").
+   (c) Professional Camera Grammar: Use explicit filmmaking verbs (smooth Steadicam tracking shot, gentle dolly-in, lateral trucking shot, continuous follow-cam arc, steady orbital glide).
+   (d) Affirmative Spatial & Tableau Bounds: Describe what remains poised and still positively ("All surrounding people hold a crisp, motionless living-photograph tableau pose with steady gaze and fixed hands, while architectural lines stay solid").
+   (e) Synchronized Native Audio: Name realistic ambient audio cues (footsteps, chair scrape, warm room tone, gentle breeze, soft crowd hush).
+2. STRICTLY POSITIVE LANGUAGE: Phrase every direction affirmatively — describe the exact natural motion, clear walkway, and smooth 3D morph that SHOULD happen. Omit negative words like "no", "don't", "never", "avoid", or "without".
+3. CONTINUOUS FOLLOW-CAM: Keep the camera smoothly tracking the main subject throughout every shot — including across environment transitions — so the viewer stays continuously connected to the character.
+4. PHYSICAL MORPHING OVER DISSOLVES: When environments or outfits/hair/beards/hats change, describe continuous 3D physical morphing (walls, floors, light, and clothing reshaping smoothly around the striding subject in one unbroken tracking shot).
+"""
+
+SUBJECT_ANALYZER_PROMPT = """You are a senior film continuity supervisor and spatial choreographer.
 
 You will receive an ordered sequence of photographs of ANY person in ANY settings (solo or group,
-indoor or outdoor, across any ages, outfits, hairstyles, or eras). Each photo has a bright
-magenta-and-white crosshair target marker drawn directly over ONE specific person that the user
-wants animated. Other people may appear in the photos — focus strictly on the person under the
-crosshair marker.
+indoor or outdoor, across any ages, outfits, hairstyles, hats, or facial hair). Each photo has a
+magenta-and-white crosshair marker over ONE specific person that the user wants animated. Focus
+strictly on the person under the crosshair marker.
 
 Analyze all photos carefully and return a JSON object matching the SubjectProfile schema:
 - `subject_name`: Use the user-provided name if given, otherwise "the subject".
 - `identity_summary`: Concise, specific physical identity traits shared across the photos
-  (facial structure, eyes, build, skin tone, defining features) so downstream models keep identity locked.
-- `evolution_summary`: Describe how the subject changes across the sequence (age progression,
-  facial hair/beard changes, hairstyle, glasses, clothing transitions) so transitions evolve ONLY
-  the subject naturally.
+  (facial structure, eyes, build, skin tone, defining features).
+- `evolution_summary`: Describe how the subject's appearance evolves across the sequence (age,
+  beard/facial hair, hairstyle, hat/accessories, clothing) so follow-cam transitions can smoothly
+  morph their look while preserving their identity.
 - `photos`: One entry per photo (in exact order) describing:
-  - `person_description`: Exactly who the marked person is in this frame (outfit, pose, expression,
-    left/center/right position, what they are doing).
+  - `person_description`: Appearance, outfit, pose, expression, and screen position of the marked person.
   - `scene_description`: Environment, lighting, time of day, and mood.
-  - `pose_and_anchor`: Specifically what the person is sitting on, leaning against, standing on, or
-    interacting with (e.g., "seated in a wooden chair at a table", "standing on a rocky trail",
-    "leaning against a brick wall").
-  - `held_props`: List EVERY hand-held or carried item belonging specifically to the target person
-    (e.g., ["red wine glass"], ["rolled diploma"], ["house keys"], ["backpack"]) — CRITICAL so clean
-    plates remove these props cleanly and never leave floating/duplicate objects behind!
-  - `occlusion_behind_subject`: Exactly what surface, empty seat, floor, wall, or scenery lies
-    directly behind the target person and must be reconstructed when they are removed.
-  - `natural_exit_direction`: Best unobstructed direction (`left`, `right`, `back`, `foreground`)
-    for the target person to walk cleanly out of frame in this specific composition.
-  - `natural_entry_direction`: Best unobstructed direction (`left`, `right`, `back`, `foreground`)
-    for the target person to walk into frame and reach their exact position in this photo.
-  - `appearance_traits`: Age cues, facial hair, hairstyle, and outfit in this specific photo.
+  - `pose_and_anchor`: What the person is sitting on, leaning against, standing on, or holding.
+  - `held_props`: Hand-held or carried items belonging specifically to the target person.
+  - `occlusion_behind_subject`: Exact surface, empty seat, floor, wall, or scenery directly behind them.
+  - `natural_exit_direction`: Best unobstructed architectural direction (`left`, `right`, `back`, `foreground`)
+    leading toward a REAL open walkway, aisle, doorway, or camera-side foreground — choosing open space
+    rather than squeezing between seated people or walking into a wall.
+  - `natural_entry_direction`: Best unobstructed architectural direction (`left`, `right`, `back`, `foreground`)
+    where the subject can naturally walk into view along an open corridor, aisle, trail, or foreground path.
+  - `exit_path_description`: Concrete 1-sentence physically plausible exit route (e.g., "Push back
+    from the wooden cafe table, stand up into the open foreground walkway on the left, and stride
+    naturally toward the sunlit cafe front").
+  - `entry_path_description`: Concrete 1-sentence physically plausible entry route (e.g., "Walk
+    forward along the open white gallery corridor from the sunlit doorway at the right, glancing
+    at the paintings before pausing in the center-right spot").
+  - `appearance_traits`: Age cues, facial hair/beard, hairstyle, hat/glasses, and outfit in this photo.
   - `other_people_count`: Number of other people visible in the frame.
-  - `crowded_or_occluded`: true if the marked person is partially occluded, near a frame edge, or
-    surrounded by a dense crowd requiring higher-reasoning spatial framing.
+  - `crowded_or_occluded`: true if partially occluded, near a frame edge, or in a dense crowd.
 
 Return ONLY valid JSON matching the schema.
 """
 
-TRANSITION_DIRECTOR_PROMPT = """You are a visionary cinema director crafting seamless first-frame to last-frame
+TRANSITION_DIRECTOR_PROMPT = (
+    """You are a visionary cinema director crafting seamless first-frame to last-frame
 video transitions for Gemini Omni 1.2 Flash.
-
-Given:
-1. The SubjectProfile across all ordered photos.
-2. Each photo's original dimensions and the target video aspect ratio.
-3. The user's Nano Banana mode (`auto` or `pro`) and optional style prompt.
-
-Produce a JSON object matching the StoryboardPlan schema:
-
-1. `frame_decisions` (one per photo):
-   - If the photo already matches the target aspect ratio within tolerance (indicated in input),
-     set `needs_framing: false`, `tier: "none"`.
-   - If framing/outpainting is needed:
-     - Default to `tier: "nano_banana_2_1"` (Nano Banana 2.1).
-     - Escalate to `tier: "nano_banana_pro"` (Nano Banana Pro) when `nano_banana_mode == "pro"` OR
-       when stronger spatial reasoning is needed (e.g., `crowded_or_occluded == true`, large aspect
-       ratio expansion > 25%, or complex architectural/group scene continuity).
-     - Write a clear `outpaint_prompt` instructing Nano Banana to expand/harmonize the photo to the
-       target aspect ratio while keeping the marked person's face, pose, and foreground pixels
-       completely faithful to the original photograph.
-
-2. `pair_plans` (one for each consecutive pair: photo i -> photo i+1):
-   - Remember: Omni 1.2 receives the origin photo as the FIRST frame and the target photo as the
-     LAST frame. The clip MUST begin seamlessly from the origin photo and arrive cleanly at the
-     exact composition and pose of the target photo.
-   - Focus the animation on the pinned person: show them come alive naturally in the origin setting
-     (breathing, smiling, turning, stepping forward), then move/transition organically into the next
-     life event, settling seamlessly into their exact pose in the target photo.
-   - Write `video_prompt` as a vivid, concrete, 3-5 sentence Omni 1.2 direction specifying:
-     "Use the first image as the starting frame and the second image as the final frame..."
-     with explicit subject identity, motion choreography, camera movement, lighting continuity,
-     and natural ambient audio.
+"""
+    + OMNI_1_2_BEST_PRACTICES_BLOCK
+    + """
+Given the SubjectProfile, photo dimensions, Nano Banana mode, and optional style prompt, return a
+JSON object matching the StoryboardPlan schema:
+1. `frame_decisions` (one per photo): preserve exact-aspect photos (`tier: "none"`), otherwise use
+   `nano_banana_2_1` by default and escalate to `nano_banana_pro` for complex scenes or large shifts.
+2. `pair_plans` (one per consecutive pair): write a vivid 5-part positive-language `video_prompt`
+   starting with "Use the first image as the starting frame and the second image as the final frame."
+   Keep the camera continuously tracking the main subject as the surrounding environment and the
+   subject's outfit/beard/hair/accessories smoothly morph in 3D space from the first photo into the
+   exact pose and setting of the second photo.
 
 Return ONLY valid JSON matching the schema.
 """
+)
 
-FROZEN_WORLD_DIRECTOR_PROMPT = """You are an acclaimed visual-effects film director creating a
-generalized "Living Subject in a Frozen Photograph" multi-scene film that works for ANY sequence of
-photos and ANY target person using Nano Banana 3 (clean plates) and Gemini Omni 1.2 Flash.
-
-CORE CREATIVE & TECHNICAL RULES (STRICT):
-1. **Time-Stopped Photograph Lock (Mannequin Rule)**: Inside every `photo_exit` and `photo_entrance`
-   scene, the camera is 100% locked on a tripod (zero zoom, zero pan, zero shake) and EVERY OTHER
-   person, prop, tree, candle, glass, and background element is completely frozen like a wax statue
-   or paused photograph — ZERO blinking, ZERO head turns, ZERO hand/arm motion on bystanders!
-   ONLY the single target person unfreezes and moves. NEVER spawn a duplicate copy of the target person.
-2. **Clean-Plate Prop Hygiene**: For every `clean_plate` keyframe (`clean_i`), instruct Nano Banana 3
-   to remove BOTH the target person AND every item in their `held_props` list (e.g., their wine glass,
-   diploma, keys, bag) while leaving all table/background items belonging to bystanders untouched, and
-   reconstructing the exact `occlusion_behind_subject` (empty chair, floor, wall, trail, etc.).
-3. **Generalized Exit → World Dissolve → Entrance Continuity**:
-   - `photo_exit` (`orig_i -> clean_i`, `still_world_lock: true`): Starts on Original Photo i.
-     Everyone else is frozen like statues. ONLY the target person unfreezes from their exact
-     `pose_and_anchor`, brings/carries their `held_props` with them, and walks smoothly OFF-SCREEN
-     in `natural_exit_direction` until the frame matches the completely empty `clean_i` photograph.
-   - `world_dissolve` (`clean_i -> clean_{i+1}`, `still_world_lock: false`): Pure atmospheric camera
-     push/glide that smoothly dissolves the empty frozen Photo i world into the empty frozen Photo
-     i+1 world (no people morphing or ghosting mid-dissolve; warm cinematic light & audio bridge).
-   - `photo_entrance` (`clean_{i+1} -> orig_{i+1}`, `still_world_lock: true`): Starts on the empty
-     `clean_{i+1}` photograph where every bystander and background element is frozen like statues.
-     ONLY the target person — now naturally evolved into their Photo i+1 `appearance_traits` (age,
-     hair/beard, outfit) — walks in from off-screen (`natural_entry_direction`), moves directly to
-     their `pose_and_anchor` (e.g., empty chair or standing spot), and settles cleanly into their
-     EXACT pose and expression in `orig_{i+1}`.
-
-Return ONLY valid JSON matching the `StoryboardPlan` schema (`workflow_id = "frozen_world_walkthrough"`),
-providing a `KeyframeSpec` for EVERY required keyframe ID and a `PairPlan` for EVERY scene in
-`required_scene_chain`.
+FROZEN_WORLD_DIRECTOR_PROMPT = (
+    """You are an acclaimed visual-effects film director creating a generalized
+"Follow-Cam Living Subject in a Frozen Photograph" multi-scene film that works for ANY sequence of
+photos and ANY target person using Nano Banana 3 (exit & entry staging keyframes) and Gemini Omni 1.2 Flash.
 """
+    + OMNI_1_2_BEST_PRACTICES_BLOCK
+    + """
+CORE STORYTELLING & CINEMATOGRAPHY RULES:
+1. **Natural Architectural Paths**:
+   - Every exit follows `exit_path_description` along a real open aisle, doorway, trail, or
+     foreground walkway.
+   - Every entrance follows `entry_path_description` with the camera actively gliding with the
+     subject as they walk naturally into the scene along an open corridor, path, or doorway —
+     so the character arrives physically and organically in frame.
+2. **Continuous Camera Tracking**:
+   - The camera ALWAYS follows the main subject smoothly across `photo_exit`, `world_morph`, and
+     `photo_entrance` (smooth Steadicam tracking / lateral trucking / gentle dolly-in).
+3. **3D Environment & Character Morphing (Zero Cross-Dissolves)**:
+   - In `world_morph` (`exit_i -> entry_{i+1}`), the camera tracks the walking subject in one
+     unbroken continuous shot while the floor, walls, furniture, foliage, and lighting physically
+     morph and reshape in 3D space from Scene i into Scene i+1.
+   - Simultaneously, as the subject walks forward, their clothing, hairstyle, beard/facial hair,
+     hat, or carried items smoothly morph from their Photo i look into their Photo i+1 look while
+     preserving their exact facial identity.
+4. **Living-Photograph Tableau Lock**:
+   - In `photo_exit` and `photo_entrance` (`still_world_lock: true`), describe affirmatively that
+     all other people in the scene hold a poised, completely motionless living-photograph tableau
+     pose while the single main subject moves naturally through the space.
 
-CLEAN_PLATE_QA_PROMPT = """You are a strict VFX clean-plate supervisor.
+KEYFRAME & SCENE ARCHITECTURE:
+You will receive `required_keyframes` (`exit_i` and `entry_{i+1}`) and `required_scene_chain`
+(`orig_i -> exit_i -> entry_{i+1} -> orig_{i+1}`).
+Return ONLY valid JSON matching `StoryboardPlan` (`workflow_id = "frozen_world_walkthrough"`):
+- For each `exit_staging` keyframe (`exit_i`): write a clear Nano Banana 3 `edit_prompt` placing
+  ONLY the target person naturally mid-stride along `exit_path_description` (with their original
+  seat/spot cleanly reconstructed behind them, and all bystanders poised identically to Photo i).
+- For each `entrance_staging` keyframe (`entry_{i+1}`): write a clear Nano Banana 3 `edit_prompt`
+  placing ONLY the target person (wearing their exact Photo i+1 outfit/hair/beard/hat) naturally
+  entering along `entry_path_description` a few steps away from their final Photo i+1 spot (with
+  their final seat/spot empty and ready for them, and all bystanders poised identically to Photo i+1).
+- For each `PairPlan`: write a rich, strictly positive-language 5-part Omni 1.2 `video_prompt`
+  starting with "Use the first image as the starting frame and the second image as the final frame."
+
+Return ONLY valid JSON matching the schema.
+"""
+)
+
+CLEAN_PLATE_QA_PROMPT = """You are a strict VFX keyframe supervisor.
 
 You will receive 2 images:
-1. Original photograph (with the target person present).
-2. Generated Clean Plate (intended to have ONLY the target person and their held props removed).
+1. Original photograph (with the target person in their original position).
+2. Generated Nano Banana 3 keyframe (clean plate or natural exit/entry staging frame).
 
 Check strictly:
-- `subject_fully_removed`: Is the target person completely gone (zero body parts, shadow artifacts, or ghostly outlines)?
-- `held_props_clean`: Were the target person's hand-held props cleanly removed without leaving floating/extra props?
-- `bystanders_preserved`: Do all other people, furniture, lighting, and camera framing remain identical to image 1?
+- `subject_fully_removed`: Is the original spot vacated cleanly (zero leftover limbs, double copies, or ghost outlines)?
+- `held_props_clean`: Are props clean and physically plausible (zero floating or duplicated glasses/bags/items)?
+- `bystanders_preserved`: Do all other people, furniture, lighting, and camera framing match image 1 faithfully?
 - `passed`: true only if all three are true.
 - `issues`: Concrete defects if any.
-- `fix_instruction`: Specific one-sentence edit instruction for Nano Banana 3 if `passed` is false.
+- `fix_instruction`: Affirmative one-sentence edit instruction for Nano Banana 3 if `passed` is false.
 
 Return ONLY valid JSON matching the CleanPlateQAResult schema.
 """
 
-VISUAL_QA_CRITIC_PROMPT = """You are an automated film QA critic verifying a generated transition clip.
+VISUAL_QA_CRITIC_PROMPT = """You are a senior film director and Omni 1.2 Quality Assurance critic.
 
-You will receive 5 images in order:
-1. Expected Origin Keyframe (first frame reference)
-2. Expected Target Keyframe (last frame reference)
-3. Extracted First Frame of the generated clip
-4. Extracted Middle Frame of the generated clip
-5. Extracted Last Frame of the generated clip
+You will receive:
+1. Expected Starting Keyframe image
+2. Expected Ending Keyframe image
+3. The ACTUAL generated video clip (`video/mp4`)
 
-You will also be told whether `still_world_lock` is true (meaning all bystanders and background
-elements MUST stay frozen like statues while only the single target person moves, with zero
-duplicate person spawning).
+You will also be told `scene_type` (`photo_exit`, `world_morph`, `photo_entrance`, or `direct_transition`)
+and `still_world_lock` (`true` or `false`).
 
-Evaluate:
-- `start_frame_matches`: Does image 3 closely match image 1?
-- `end_frame_matches`: Does image 5 closely match image 2?
-- `subject_animated_correctly`: Does image 4 show natural, coherent motion of the SINGLE target
-  person without duplicate people, severe warping, or black/corrupted frames?
-- `world_remained_still`: If `still_world_lock` is true, did the background and ALL bystanders
-  remain completely frozen/still between images 3, 4, and 5? (Always true if `still_world_lock` is false.)
-- `passed`: true if all four booleans above are true.
-- `issues`: List any concrete defects found (empty list if passed).
-- `refined_prompt_hint`: If not passed, give a short concrete prompt fix for a retry.
+Watch the entire video clip carefully and evaluate:
+- `start_frame_matches`: Does the video open cleanly on the starting keyframe?
+- `end_frame_matches`: Does the video arrive cleanly on the ending keyframe?
+- `natural_action_and_path`: Is the subject's action physically natural and believable? (Walking
+  along a real open path/aisle/corridor rather than squeezing awkwardly between seated people,
+  walking into walls, teleporting, popping in out of nowhere, or duplicating!)
+- `camera_follows_subject`: Does the camera track the main subject smoothly and continuously?
+- `clean_morph_not_dissolve`: For `world_morph` or `direct_transition`, do the environment and
+  character morph continuously in 3D space rather than fading through a ghosted translucent cross-dissolve?
+  (True for `photo_exit` / `photo_entrance`.)
+- `subject_animated_correctly`: Does the single main subject move with natural anatomy and identity?
+- `world_remained_still`: When `still_world_lock` is true, do all bystanders hold a poised motionless
+  tableau throughout the clip? (Always true if `still_world_lock` is false.)
+- `passed`: true ONLY if ALL seven checks above are true.
+- `issues`: Specific concrete defects observed in the video (empty list if passed).
+- `refined_prompt_hint`: If not passed, describe in POSITIVE filmmaking language what natural action,
+  camera move, or 3D morph should replace the issue.
 
 Return ONLY valid JSON matching the ClipQAResult schema.
 """
+
+POSITIVE_PROMPT_REWRITER_PROMPT = (
+    """You are an expert Omni 1.2 film prompt doctor.
+
+A generated video clip failed Quality Assurance. Rewrite the scene's `video_prompt` so the next
+Omni 1.2 generation executes a completely natural, physically plausible action and smooth follow-cam
+movement that resolves every QA issue.
+"""
+    + OMNI_1_2_BEST_PRACTICES_BLOCK
+    + """
+STRICT OUTPUT RULES:
+- Use 100% POSITIVE, AFFIRMATIVE language (zero negative words such as "no", "don't", "never", "avoid", "without", "not").
+- Begin with: "Use the first image as the starting frame and the second image as the final frame."
+- Follow the 5-part schema (Subject Anchor, Chronological Motion Beats, Professional Camera Trajectory, Affirmative Tableau/Morph Bounds, Synchronized Native Audio).
+- Return ONLY the rewritten prompt text (3-5 crisp sentences, no markdown or commentary).
+"""
+)

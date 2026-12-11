@@ -1,4 +1,4 @@
-# Step Through Photos (v0.2.1)
+# Step Through Photos (v0.3.0)
 
 Turn an ordered sequence of photos of a person into a single, seamless cinematic video. Upload photos, drag to order them, click directly on the person in each photo, and watch **Step Through Photos** animate that person moving naturally through each scene and transitioning into the next photo — generating every photo pair **in parallel** and stitching them into one continuous video.
 
@@ -40,7 +40,7 @@ flowchart LR
 Workflows are registered in [`step_through_agent/workflows/registry.py`](step_through_agent/workflows/registry.py) and exposed automatically via `GET /api/workflows`:
 
 1. **`direct_pair_transition` (Direct Pair Transitions)** — 1 clip per photo pair (`Photo i → Photo i+1`) using Nano Banana 2.1/Pro + Omni 1.2.
-2. **`frozen_world_walkthrough` (Frozen World · Subject Walkthrough)** — Freezes all bystanders and background like a living photograph while ONLY the pinned person moves. Uses **Nano Banana 3** (`gemini-nano-banana-3`) to generate empty clean plates (e.g., an empty restaurant chair) and exit staging frames, then renders multi-scene exits, world-dissolve subject-evolution bridges, and entrances in parallel on **Omni 1.2**.
+2. **`frozen_world_walkthrough` (Frozen World · Subject Walkthrough)** — Freezes all bystanders and background like a living photograph while ONLY the pinned person moves. Uses **Nano Banana 3** (`gemini-nano-banana-3`) to generate natural exit & entry staging keyframes along real open architectural paths, then renders continuous follow-cam exits, 3D environment & character morphs, and entrances in parallel on **Omni 1.2** (following official Google Cloud Omni 1.2 positive-language prompting best practices), verified by **Gemini 4 Neon** full-video QA with automatic positive-language prompt rewriting, and stitched with deterministic **camera flash + shutter-click** beats on every real input photograph.
 
 To add a custom workflow or swap agents, define a `WorkflowSpec` in `step_through_agent/workflows/` and call `register_workflow(...)`.
 

@@ -23,6 +23,8 @@ def test_ui_end_to_end_journey(qa_photos):
     run_generate = os.getenv("E2E_RUN_GENERATE", "1") == "1"
     workflow_id = os.getenv("E2E_WORKFLOW_ID", "frozen_world_walkthrough")
     artifacts_dir = os.getenv("E2E_SAVE_ARTIFACTS_DIR")
+    video_dir = os.getenv("E2E_VIDEO_DIR", ".local/qa-videos")
+    os.makedirs(video_dir, exist_ok=True)
 
     extra_headers = {"Authorization": f"Bearer {iap_token}"} if iap_token else {}
     console_errors: list[str] = []
@@ -33,6 +35,8 @@ def test_ui_end_to_end_journey(qa_photos):
         context = browser.new_context(
             viewport={"width": 1440, "height": 1100},
             extra_http_headers=extra_headers,
+            record_video_dir=video_dir,
+            record_video_size={"width": 1280, "height": 720},
         )
         page = context.new_page()
         page.on(
@@ -41,9 +45,10 @@ def test_ui_end_to_end_journey(qa_photos):
         )
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-        # 1. Open Studio UI and start a clean project via the Projects switcher
+        # 1. Open Studio UI, verify v0.3.0 badge, and start a clean project via the Projects switcher
         page.goto(base_url, wait_until="networkidle")
         assert page.get_by_text("Step Through Photos").first.is_visible()
+        assert "v0.3.0" in page.get_by_test_id("app-version-badge").inner_text()
         page.get_by_test_id("projects-menu-btn").click()
         page.get_by_test_id("new-project-btn").click()
         page.wait_for_timeout(300)
@@ -65,10 +70,12 @@ def test_ui_end_to_end_journey(qa_photos):
         page.get_by_test_id("move-left-1").click()
         page.wait_for_timeout(300)
 
-        # 4. Select workflow and fill subject name
+        # 4. Select workflow, verify Camera Flash & Visual QA toggles, and fill subject name
         wf_btn = page.get_by_test_id(f"workflow-option-{workflow_id}")
         wf_btn.wait_for(state="visible", timeout=10000)
         wf_btn.click()
+        assert page.get_by_test_id("visual-qa-toggle").is_checked()
+        assert page.get_by_test_id("camera-flash-toggle").is_checked()
         page.get_by_test_id("subject-name-input").fill("Daniel")
 
         # 5. Click directly on Daniel in each of the 4 photos
@@ -135,6 +142,7 @@ def test_ui_end_to_end_journey(qa_photos):
                 with open(os.path.join(artifacts_dir, "qa_e2e_downloaded.mp4"), "wb") as f:
                     f.write(dl_resp.body())
 
+        context.close()
         browser.close()
 
     assert not console_errors, f"Browser console errors: {console_errors}"
