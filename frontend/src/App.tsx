@@ -2,15 +2,20 @@ import { useEffect, useState } from "react";
 import {
   createProject,
   deletePhoto,
+  fetchCurrentUser,
+  fetchProject,
   fetchWorkflows,
   GenerationConfig,
+  listProjects,
   ProjectState,
+  ProjectSummary,
   regeneratePair,
   startGeneration,
   SubjectPin,
   subscribeToProject,
   updateProject,
   uploadPhotos,
+  UserIdentity,
   WorkflowMetadata,
 } from "./api/client";
 import { Filmstrip } from "./components/Filmstrip";
@@ -30,24 +35,88 @@ const ACTIVE_STATUSES = new Set([
   "stitching",
 ]);
 
+const STORAGE_LAST_PROJECT_KEY = "stp_last_project_id";
+
+function persistProjectInUrl(projectId: string) {
+  try {
+    window.localStorage.setItem(STORAGE_LAST_PROJECT_KEY, projectId);
+    const url = new URL(window.location.href);
+    url.searchParams.set("project", projectId);
+    window.history.replaceState({}, "", url.toString());
+  } catch {
+    // Ignore storage/history restrictions
+  }
+}
+
 export function App() {
   const [project, setProject] = useState<ProjectState | null>(null);
+  const [user, setUser] = useState<UserIdentity | null>(null);
+  const [savedProjects, setSavedProjects] = useState<ProjectSummary[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowMetadata[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [activeStep, setActiveStep] = useState<"studio" | "generating" | "theater">("studio");
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const refreshSavedProjects = async () => {
+    const list = await listProjects().catch(() => []);
+    setSavedProjects(list);
+  };
+
+  const applyLoadedProject = (proj: ProjectState) => {
+    setProject(proj);
+    setSelectedIndex(0);
+    setError(null);
+    persistProjectInUrl(proj.id);
+    if (ACTIVE_STATUSES.has(proj.status)) {
+      setActiveStep("generating");
+    } else if (proj.status === "completed" && proj.final_video_key) {
+      setActiveStep("theater");
+    } else if (proj.status === "failed" && proj.pairs.length > 0) {
+      setActiveStep("generating");
+    } else {
+      setActiveStep("studio");
+    }
+  };
+
   useEffect(() => {
-    Promise.all([createProject(), fetchWorkflows()])
-      .then(([proj, wfs]) => {
-        setProject(proj);
+    const bootstrap = async () => {
+      try {
+        const [me, wfs, existingList] = await Promise.all([
+          fetchCurrentUser(),
+          fetchWorkflows(),
+          listProjects(),
+        ]);
+        setUser(me);
         setWorkflows(wfs);
-      })
-      .catch((err) => setError(err.message));
+        setSavedProjects(existingList);
+
+        // Resume order: ?project=<id> -> localStorage -> most recent non-empty project -> new project
+        const urlId = new URLSearchParams(window.location.search).get("project");
+        const storedId = window.localStorage.getItem(STORAGE_LAST_PROJECT_KEY);
+        const recentNonEmpty = existingList.find((p) => p.photo_count > 0)?.id;
+        const candidateId = urlId || storedId || recentNonEmpty;
+
+        if (candidateId) {
+          try {
+            const restored = await fetchProject(candidateId);
+            applyLoadedProject(restored);
+            return;
+          } catch {
+            // Fall through to create new project
+          }
+        }
+        const created = await createProject();
+        applyLoadedProject(created);
+        await refreshSavedProjects();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to initialize studio");
+      }
+    };
+    bootstrap();
   }, []);
 
-  // Subscribe to SSE whenever a project exists and is actively rendering
+  // Subscribe to SSE + resilient 5s polling fallback whenever project is actively rendering
   const isRunning = Boolean(project && ACTIVE_STATUSES.has(project.status));
   useEffect(() => {
     if (!project?.id || !isRunning) return;
@@ -55,10 +124,45 @@ export function App() {
       setProject(updated);
       if (updated.status === "completed") {
         setActiveStep("theater");
+        refreshSavedProjects();
       }
     });
-    return unsubscribe;
+    const pollId = window.setInterval(async () => {
+      try {
+        const latest = await fetchProject(project.id);
+        setProject(latest);
+        if (latest.status === "completed") {
+          setActiveStep("theater");
+          refreshSavedProjects();
+        }
+      } catch {
+        // Ignore transient reconnect errors
+      }
+    }, 5000);
+    return () => {
+      unsubscribe();
+      window.clearInterval(pollId);
+    };
   }, [project?.id, isRunning]);
+
+  const handleSelectProject = async (projectId: string) => {
+    try {
+      const loaded = await fetchProject(projectId);
+      applyLoadedProject(loaded);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load project");
+    }
+  };
+
+  const handleNewProject = async () => {
+    try {
+      const created = await createProject();
+      applyLoadedProject(created);
+      await refreshSavedProjects();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create new project");
+    }
+  };
 
   // Keyboard arrow navigation in Studio mode
   useEffect(() => {
@@ -206,6 +310,11 @@ export function App() {
         canViewTheater={canViewTheater}
         onSelectStep={setActiveStep}
         isRunning={isRunning}
+        user={user}
+        currentProjectId={project?.id}
+        savedProjects={savedProjects}
+        onSelectProject={handleSelectProject}
+        onNewProject={handleNewProject}
       />
 
       <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-5">
@@ -254,6 +363,7 @@ export function App() {
           <GenerationMatrix
             project={project}
             onOpenTheater={() => setActiveStep("theater")}
+            onResumeGeneration={handleGenerate}
           />
         ) : (
           <VideoTheater

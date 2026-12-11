@@ -180,6 +180,24 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
         async def _generate_scene(scene_idx: int) -> None:
             pair = project.pairs[scene_idx]
             plan = plan_by_idx[scene_idx]
+            label = pair.title or f"Scene {scene_idx + 1}"
+
+            # Resume optimization: reuse already-generated clips on reconnect/resume
+            if (
+                pair.status == "ready"
+                and pair.clip_storage_key
+                and storage.exists(pair.clip_storage_key)
+            ):
+                async with state_lock:
+                    await save_and_notify(
+                        ctx,
+                        project,
+                        storage,
+                        callback,
+                        f"{label}: reusing saved clip ({pair.duration_sec or 0:.1f}s).",
+                    )
+                return
+
             origin_key = (
                 pair.start_frame_key
                 or photo_by_id[pair.origin_photo_id].prepared_storage_key
@@ -192,7 +210,6 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
             )
             origin_bytes = storage.read_bytes(origin_key)
             target_bytes = storage.read_bytes(target_key)
-            label = pair.title or f"Scene {scene_idx + 1}"
 
             async with sem:
                 async with state_lock:

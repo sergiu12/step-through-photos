@@ -129,6 +129,47 @@ export function mediaUrl(projectId: string, storageKey: string): string {
   return `/api/projects/${projectId}/media/${rel}`;
 }
 
+export interface UserIdentity {
+  authenticated: boolean;
+  email: string;
+  auth_mode: "iap" | "local";
+  logout_url: string | null;
+}
+
+export interface ProjectSummary {
+  id: string;
+  status: ProjectState["status"];
+  updated_at?: number | null;
+  subject_name: string;
+  workflow_id: string;
+  photo_count: number;
+  pinned_count: number;
+  total_scenes: number;
+  ready_scenes: number;
+  has_final_video: boolean;
+  thumbnail_key?: string | null;
+}
+
+export async function fetchCurrentUser(): Promise<UserIdentity> {
+  const res = await fetch("/api/me");
+  if (!res.ok) {
+    return { authenticated: false, email: "local-dev", auth_mode: "local", logout_url: null };
+  }
+  return res.json();
+}
+
+export async function listProjects(): Promise<ProjectSummary[]> {
+  const res = await fetch("/api/projects");
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export async function fetchProject(projectId: string): Promise<ProjectState> {
+  const res = await fetch(`/api/projects/${projectId}`);
+  if (!res.ok) throw new Error(`Project not found (${res.status})`);
+  return res.json();
+}
+
 export async function fetchWorkflows(): Promise<WorkflowMetadata[]> {
   const res = await fetch("/api/workflows");
   if (!res.ok) throw new Error(`Failed to fetch workflows (${res.status})`);

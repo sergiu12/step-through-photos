@@ -42,11 +42,33 @@ class JobManager:
     def _state_key(self, project_id: str) -> str:
         return f"projects/{project_id}/state.json"
 
-    def create_project(self, config: GenerationConfig | None = None) -> ProjectState:
+    def create_project(
+        self, config: GenerationConfig | None = None, owner_email: str = "local-dev"
+    ) -> ProjectState:
         project_id = uuid.uuid4().hex[:12]
-        project = ProjectState(id=project_id, config=config or GenerationConfig())
+        project = ProjectState(
+            id=project_id,
+            owner_email=owner_email,
+            updated_at=time.time(),
+            config=config or GenerationConfig(),
+        )
         self.save_project(project)
         return project
+
+    def list_projects(self, owner_email: str | None = None, limit: int = 20) -> list[ProjectState]:
+        """List saved projects (optionally filtered by owner_email), newest first."""
+        keys = [k for k in self.storage.list_keys("projects/") if k.endswith("/state.json")]
+        projects: list[ProjectState] = []
+        for key in keys:
+            try:
+                proj = ProjectState.model_validate(self.storage.read_json(key))
+                if owner_email and proj.owner_email != owner_email:
+                    continue
+                projects.append(proj)
+            except Exception as exc:
+                logger.warning("Skipping unreadable project state %s: %s", key, exc)
+        projects.sort(key=lambda p: p.updated_at or p.started_at or 0.0, reverse=True)
+        return projects[:limit]
 
     def get_project(self, project_id: str) -> ProjectState:
         key = self._state_key(project_id)
@@ -55,6 +77,7 @@ class JobManager:
         return ProjectState.model_validate(self.storage.read_json(key))
 
     def save_project(self, project: ProjectState) -> None:
+        project.updated_at = time.time()
         self.storage.write_json(self._state_key(project.id), project.model_dump(mode="json"))
 
     def add_photo(self, project_id: str, filename: str, raw_bytes: bytes) -> PhotoItem:

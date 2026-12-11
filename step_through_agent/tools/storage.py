@@ -27,6 +27,10 @@ class StorageBackend(ABC):
     def exists(self, key: str) -> bool:
         """Return True if `key` exists."""
 
+    @abstractmethod
+    def list_keys(self, prefix: str = "") -> list[str]:
+        """List stored object keys beginning with `prefix`."""
+
     def write_json(self, key: str, payload: dict[str, Any]) -> str:
         raw = json.dumps(payload, indent=2).encode("utf-8")
         return self.write_bytes(key, raw, content_type="application/json")
@@ -71,6 +75,17 @@ class LocalStorage(StorageBackend):
     def exists(self, key: str) -> bool:
         return self._resolve(key).exists()
 
+    def list_keys(self, prefix: str = "") -> list[str]:
+        clean = prefix.lstrip("/")
+        root = (self.base_dir / clean).resolve() if clean else self.base_dir
+        if not root.exists():
+            return []
+        keys: list[str] = []
+        for path in root.rglob("*"):
+            if path.is_file():
+                keys.append(path.relative_to(self.base_dir).as_posix())
+        return sorted(keys)
+
 
 class GCSStorage(StorageBackend):
     """Google Cloud Storage backend for durable Cloud Run deployments."""
@@ -99,6 +114,17 @@ class GCSStorage(StorageBackend):
 
     def exists(self, key: str) -> bool:
         return self.bucket.blob(self._blob_name(key)).exists()
+
+    def list_keys(self, prefix: str = "") -> list[str]:
+        full_prefix = self._blob_name(prefix)
+        strip_prefix = f"{self.prefix}/" if self.prefix else ""
+        keys: list[str] = []
+        for blob in self.bucket.list_blobs(prefix=full_prefix):
+            name = blob.name
+            if strip_prefix and name.startswith(strip_prefix):
+                name = name[len(strip_prefix) :]
+            keys.append(name)
+        return sorted(keys)
 
 
 def create_storage(settings: Settings | None = None) -> StorageBackend:

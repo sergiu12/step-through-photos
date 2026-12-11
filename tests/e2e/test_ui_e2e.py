@@ -41,9 +41,12 @@ def test_ui_end_to_end_journey(qa_photos):
         )
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-        # 1. Open Studio UI
+        # 1. Open Studio UI and start a clean project via the Projects switcher
         page.goto(base_url, wait_until="networkidle")
         assert page.get_by_text("Step Through Photos").first.is_visible()
+        page.get_by_test_id("projects-menu-btn").click()
+        page.get_by_test_id("new-project-btn").click()
+        page.wait_for_timeout(300)
 
         # 2. Verify Sample Photos tray is visible, drag sample 1 into the workspace, then load all remaining
         page.get_by_test_id("sample-photos-tray").wait_for(state="visible", timeout=10000)
@@ -81,7 +84,12 @@ def test_ui_end_to_end_journey(qa_photos):
             page.get_by_test_id("active-subject-pin").wait_for(state="visible", timeout=5000)
             assert "Pinned" in page.get_by_test_id(f"pin-badge-{idx}").inner_text()
 
-        # 6. Verify estimated render time & Generate Video button are visible/enabled
+        # 6. Verify user identity pill, reload/reconnect persistence, estimated time & Generate CTA
+        page.get_by_test_id("user-identity-pill").wait_for(state="visible", timeout=5000)
+        page.reload(wait_until="networkidle")
+        page.get_by_test_id("filmstrip-card-3").wait_for(state="visible", timeout=10000)
+        for idx in range(4):
+            assert "Pinned" in page.get_by_test_id(f"pin-badge-{idx}").inner_text()
         page.get_by_test_id("estimated-render-time").wait_for(state="visible", timeout=5000)
         gen_btn = page.get_by_test_id("generate-video-btn")
         assert gen_btn.is_enabled()

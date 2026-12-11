@@ -88,3 +88,22 @@ def test_full_studio_api_crud_flow(tmp_path: Path, qa_photos):
     )
     assert media_range.status_code == 206
     assert len(media_range.content) == 1024
+
+    # 8. Verify IAP identity endpoint & user-scoped project listing
+    me_local = client.get("/api/me").json()
+    assert me_local["authenticated"] is False
+    assert me_local["email"] == "local-dev"
+
+    iap_headers = {"X-Goog-Authenticated-User-Email": "accounts.google.com:alice@example.com"}
+    me_iap = client.get("/api/me", headers=iap_headers).json()
+    assert me_iap["authenticated"] is True
+    assert me_iap["email"] == "alice@example.com"
+    assert me_iap["logout_url"] == "/_gcp_iap/clear_login_cookie"
+
+    alice_proj = client.post("/api/projects", headers=iap_headers).json()
+    alice_list = client.get("/api/projects", headers=iap_headers).json()
+    assert [p["id"] for p in alice_list] == [alice_proj["id"]]
+
+    local_list = client.get("/api/projects").json()
+    assert pid in [p["id"] for p in local_list]
+    assert alice_proj["id"] not in [p["id"] for p in local_list]

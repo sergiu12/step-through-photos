@@ -37,6 +37,26 @@ class RegeneratePairRequest(BaseModel):
     extra_direction: str = ""
 
 
+def _resolve_user_from_request(request: Request) -> dict[str, object]:
+    """Extract authenticated user identity from Cloud Run IAP headers (or local dev fallback)."""
+    raw_email = request.headers.get("x-goog-authenticated-user-email", "").strip()
+    if raw_email:
+        # IAP prefixes emails with 'accounts.google.com:'
+        email = raw_email.split(":", 1)[-1].strip()
+        return {
+            "authenticated": True,
+            "email": email,
+            "auth_mode": "iap",
+            "logout_url": "/_gcp_iap/clear_login_cookie",
+        }
+    return {
+        "authenticated": False,
+        "email": "local-dev",
+        "auth_mode": "local",
+        "logout_url": None,
+    }
+
+
 def create_app(
     *,
     storage: StorageBackend | None = None,
@@ -78,13 +98,45 @@ def create_app(
             },
         }
 
+    @api.get("/api/me")
+    async def get_current_user(request: Request) -> dict[str, object]:
+        return _resolve_user_from_request(request)
+
     @api.get("/api/workflows")
     async def get_workflows() -> list[dict[str, object]]:
         return [w.model_dump(mode="json") for w in list_workflows()]
 
+    @api.get("/api/projects")
+    async def list_projects(request: Request) -> list[dict[str, object]]:
+        user = _resolve_user_from_request(request)
+        owner = str(user["email"])
+        projects = manager.list_projects(owner_email=owner, limit=25)
+        summaries = []
+        for p in projects:
+            ready_clips = sum(1 for pair in p.pairs if pair.status == "ready")
+            summaries.append(
+                {
+                    "id": p.id,
+                    "status": p.status,
+                    "updated_at": p.updated_at,
+                    "subject_name": p.config.subject_name,
+                    "workflow_id": p.config.workflow_id,
+                    "photo_count": len(p.photos),
+                    "pinned_count": sum(1 for ph in p.photos if ph.pin is not None),
+                    "total_scenes": len(p.pairs),
+                    "ready_scenes": ready_clips,
+                    "has_final_video": bool(p.final_video_key),
+                    "thumbnail_key": p.photos[0].storage_key if p.photos else None,
+                }
+            )
+        return summaries
+
     @api.post("/api/projects")
-    async def create_project(config: GenerationConfig | None = None) -> dict[str, object]:
-        project = manager.create_project(config)
+    async def create_project(
+        request: Request, config: GenerationConfig | None = None
+    ) -> dict[str, object]:
+        user = _resolve_user_from_request(request)
+        project = manager.create_project(config, owner_email=str(user["email"]))
         return project.model_dump(mode="json")
 
     @api.get("/api/projects/{project_id}")

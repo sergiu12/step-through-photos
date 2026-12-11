@@ -361,20 +361,35 @@ class FrozenWorldStoryDirectorStage(BaseAgent):
             f"Crafting generalized frozen-world story with {settings.director_model}...",
         )
         plan = await _direct_frozen_world_story(project, settings)
+        prev_pairs_by_idx = {p.pair_index: p for p in project.pairs}
         project.storyboard = plan
-        project.pairs = [
-            PairProgress(
-                pair_index=p.pair_index,
-                scene_type=p.scene_type,
-                title=p.title,
-                origin_photo_id=p.origin_photo_id,
-                target_photo_id=p.target_photo_id,
-                start_frame_label=p.start_frame_label,
-                end_frame_label=p.end_frame_label,
-                status="queued",
-            )
-            for p in plan.pair_plans
-        ]
+        rebuilt_pairs: list[PairProgress] = []
+        for p in plan.pair_plans:
+            prev = prev_pairs_by_idx.get(p.pair_index)
+            if (
+                prev
+                and prev.status == "ready"
+                and prev.scene_type == p.scene_type
+                and prev.origin_photo_id == p.origin_photo_id
+                and prev.target_photo_id == p.target_photo_id
+                and prev.clip_storage_key
+                and storage.exists(prev.clip_storage_key)
+            ):
+                rebuilt_pairs.append(prev)
+            else:
+                rebuilt_pairs.append(
+                    PairProgress(
+                        pair_index=p.pair_index,
+                        scene_type=p.scene_type,
+                        title=p.title,
+                        origin_photo_id=p.origin_photo_id,
+                        target_photo_id=p.target_photo_id,
+                        start_frame_label=p.start_frame_label,
+                        end_frame_label=p.end_frame_label,
+                        status="queued",
+                    )
+                )
+        project.pairs = rebuilt_pairs
         msg = (
             f"Frozen-world storyboard ready: {len(plan.keyframe_specs)} Nano Banana 3 clean plates "
             f"& {len(plan.pair_plans)} parallel scenes planned."
@@ -413,6 +428,15 @@ class NanoBanana3KeyframeStage(BaseAgent):
 
         async def _render_kf(kf: KeyframeSpec) -> None:
             photo = photo_by_id[kf.photo_id]
+            out_key = f"projects/{project.id}/keyframes/{kf.keyframe_id}.jpg"
+            # Resume optimization: reuse already-generated clean plate if present in storage
+            if storage.exists(out_key):
+                kf.storage_key = out_key
+                kf.model_used = kf.model_used or settings.nano_banana_3_model
+                keyframe_storage[kf.keyframe_id] = out_key
+                photo.clean_plate_storage_key = out_key
+                return
+
             analysis = analysis_by_id.get(kf.photo_id)
             orig_bytes = storage.read_bytes(photo.storage_key)
             async with sem:
@@ -425,7 +449,6 @@ class NanoBanana3KeyframeStage(BaseAgent):
                     enable_qa=project.config.enable_visual_qa,
                     settings=settings,
                 )
-            out_key = f"projects/{project.id}/keyframes/{kf.keyframe_id}.jpg"
             storage.write_bytes(out_key, out_bytes, content_type="image/jpeg")
             kf.storage_key = out_key
             kf.model_used = model_used

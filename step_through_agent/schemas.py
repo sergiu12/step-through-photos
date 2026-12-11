@@ -254,6 +254,8 @@ class ProjectState(BaseModel):
     """Full persisted state of a Step Through Photos project."""
 
     id: str
+    owner_email: str = "local-dev"
+    updated_at: float | None = None
     status: JobStatus = "draft"
     config: GenerationConfig = Field(default_factory=GenerationConfig)
     photos: list[PhotoItem] = Field(default_factory=list)

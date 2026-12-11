@@ -18,6 +18,7 @@ import {
 interface GenerationMatrixProps {
   project: ProjectState;
   onOpenTheater: () => void;
+  onResumeGeneration: () => void;
 }
 
 const STAGE_STEPS = [
@@ -29,7 +30,11 @@ const STAGE_STEPS = [
   { id: "completed", label: "Complete" },
 ];
 
-export function GenerationMatrix({ project, onOpenTheater }: GenerationMatrixProps) {
+export function GenerationMatrix({
+  project,
+  onOpenTheater,
+  onResumeGeneration,
+}: GenerationMatrixProps) {
   const photoById = Object.fromEntries(project.photos.map((p) => [p.id, p]));
   const currentStageIdx = STAGE_STEPS.findIndex((s) => s.id === project.status);
   const isFinished = project.status === "completed" || project.status === "failed";
@@ -186,9 +191,19 @@ export function GenerationMatrix({ project, onOpenTheater }: GenerationMatrixPro
         </div>
 
         {project.error && (
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
-            <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{project.error}</span>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+            <div className="flex items-start gap-2">
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{project.error}</span>
+            </div>
+            <button
+              type="button"
+              data-testid="resume-generation-btn"
+              onClick={onResumeGeneration}
+              className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              Resume From Saved Progress
+            </button>
           </div>
         )}
       </div>
