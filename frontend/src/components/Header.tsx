@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
+  Check,
   ChevronDown,
   Clapperboard,
   Film,
   FolderOpen,
   LogIn,
   LogOut,
+  Pencil,
   Plus,
   Sparkles,
   User,
@@ -21,9 +23,11 @@ interface HeaderProps {
   isRunning: boolean;
   user: UserIdentity | null;
   currentProjectId?: string;
+  currentProjectName?: string;
   savedProjects: ProjectSummary[];
   onSelectProject: (projectId: string) => void;
   onNewProject: () => void;
+  onRenameProject: (name: string) => void;
 }
 
 export function Header({
@@ -33,11 +37,28 @@ export function Header({
   isRunning,
   user,
   currentProjectId,
+  currentProjectName,
   savedProjects,
   onSelectProject,
   onNewProject,
+  onRenameProject,
 }: HeaderProps) {
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [draftName, setDraftName] = useState(currentProjectName || "");
+
+  useEffect(() => {
+    setDraftName(currentProjectName || "");
+    setEditingName(false);
+  }, [currentProjectId, currentProjectName]);
+
+  const commitRename = () => {
+    setEditingName(false);
+    const trimmed = draftName.trim();
+    if (trimmed !== (currentProjectName || "").trim()) {
+      onRenameProject(trimmed);
+    }
+  };
 
   return (
     <header className="sticky top-0 z-30 border-b border-white/10 bg-[#09090b]/85 backdrop-blur-md">
@@ -106,8 +127,54 @@ export function Header({
           </button>
         </nav>
 
-        {/* Right: Saved Projects switcher + Signed-in User & Sign Out */}
+        {/* Right: Inline Project Name + Saved Projects switcher + Signed-in User */}
         <div className="flex items-center gap-2">
+          {currentProjectId && (
+            <div className="hidden items-center sm:flex">
+              {editingName ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    commitRename();
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    data-testid="project-name-input"
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    onBlur={commitRename}
+                    placeholder="Name this project..."
+                    maxLength={80}
+                    className="w-40 rounded-lg border border-amber-400 bg-zinc-950 px-2.5 py-1 text-xs text-white focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Save project name"
+                    className="rounded-md bg-amber-500 p-1 text-zinc-950 hover:bg-amber-400"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="project-name-btn"
+                  onClick={() => setEditingName(true)}
+                  title="Click to rename project"
+                  className="inline-flex max-w-[170px] items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-900/80 px-2.5 py-1.5 text-xs text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-200"
+                >
+                  <span className="truncate font-medium">
+                    {currentProjectName || `Untitled (${currentProjectId.slice(0, 6)})`}
+                  </span>
+                  <Pencil className="h-3 w-3 shrink-0 text-zinc-500" />
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Projects dropdown */}
           <div className="relative">
             <button
@@ -170,7 +237,7 @@ export function Header({
                         >
                           <div className="min-w-0">
                             <p className="truncate font-medium">
-                              {item.subject_name || `Project ${item.id.slice(0, 6)}`}
+                              {item.name || item.subject_name || `Project ${item.id.slice(0, 6)}`}
                             </p>
                             <p className="font-mono text-[10px] text-zinc-500">
                               {item.photo_count} photos

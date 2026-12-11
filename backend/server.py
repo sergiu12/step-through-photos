@@ -39,6 +39,10 @@ class UpdateProjectRequest(BaseModel):
     config: GenerationConfig | None = None
 
 
+class RenameProjectRequest(BaseModel):
+    name: str
+
+
 class RegeneratePairRequest(BaseModel):
     extra_direction: str = ""
 
@@ -124,6 +128,7 @@ def create_app(
             summaries.append(
                 {
                     "id": p.id,
+                    "name": p.name,
                     "status": p.status,
                     "updated_at": p.updated_at,
                     "subject_name": p.config.subject_name,
@@ -150,6 +155,13 @@ def create_app(
     async def get_project(project_id: str) -> dict[str, object]:
         try:
             return manager.get_project(project_id).model_dump(mode="json")
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @api.patch("/api/projects/{project_id}")
+    async def rename_project(project_id: str, body: RenameProjectRequest) -> dict[str, object]:
+        try:
+            return manager.rename_project(project_id, body.name).model_dump(mode="json")
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

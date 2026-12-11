@@ -10,6 +10,7 @@ import {
   ProjectState,
   ProjectSummary,
   regeneratePair,
+  renameProject,
   startGeneration,
   SubjectPin,
   subscribeToProject,
@@ -117,7 +118,7 @@ export function App() {
   }, []);
 
   // Subscribe to SSE + resilient 5s polling fallback whenever project is actively rendering
-  const isRunning = Boolean(project && ACTIVE_STATUSES.has(project.status));
+  const isRunning = Boolean(project && ACTIVE_STATUSES.has(project.status) && !project.stalled);
   useEffect(() => {
     if (!project?.id || !isRunning) return;
     const unsubscribe = subscribeToProject(project.id, (updated) => {
@@ -161,6 +162,18 @@ export function App() {
       await refreshSavedProjects();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create new project");
+    }
+  };
+
+  const handleRenameProject = async (name: string) => {
+    if (!project) return;
+    setProject((prev) => (prev ? { ...prev, name } : prev));
+    try {
+      const updated = await renameProject(project.id, name);
+      setProject(updated);
+      await refreshSavedProjects();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to rename project");
     }
   };
 
@@ -312,9 +325,11 @@ export function App() {
         isRunning={isRunning}
         user={user}
         currentProjectId={project?.id}
+        currentProjectName={project?.name}
         savedProjects={savedProjects}
         onSelectProject={handleSelectProject}
         onNewProject={handleNewProject}
+        onRenameProject={handleRenameProject}
       />
 
       <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-5">

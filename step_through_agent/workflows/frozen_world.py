@@ -352,6 +352,27 @@ class FrozenWorldStoryDirectorStage(BaseAgent):
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         storage, callback, settings = get_runtime(ctx)
         project = load_project(ctx, storage)
+        # Resume optimization: reuse existing storyboard & ready clips if workflow & photos match
+        expected_kfs, expected_scenes = build_frozen_world_scene_graph(
+            sorted(project.photos, key=lambda p: p.order_index),
+            include_bridge=project.config.include_world_dissolve_bridge,
+        )
+        if (
+            project.storyboard is not None
+            and project.storyboard.workflow_id == WORKFLOW_ID
+            and len(project.storyboard.pair_plans) == len(expected_scenes)
+            and len(project.storyboard.keyframe_specs) == len(expected_kfs)
+            and len(project.pairs) == len(expected_scenes)
+        ):
+            ready_cnt = sum(1 for p in project.pairs if p.status == "ready")
+            msg = (
+                f"Resuming saved frozen-world storyboard "
+                f"({ready_cnt}/{len(project.pairs)} scenes already rendered)."
+            )
+            await save_and_notify(ctx, project, storage, callback, msg)
+            yield text_event(self.name, msg)
+            return
+
         project.status = "directing"
         await save_and_notify(
             ctx,

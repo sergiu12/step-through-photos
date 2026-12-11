@@ -62,6 +62,7 @@ export interface GenerationConfig {
 
 export interface ProjectState {
   id: string;
+  name?: string;
   status:
     | "draft"
     | "analyzing"
@@ -85,6 +86,7 @@ export interface ProjectState {
   completed_at?: number | null;
   elapsed_sec?: number | null;
   estimated_total_sec?: number | null;
+  stalled?: boolean;
   error?: string | null;
   activity_log: string[];
 }
@@ -138,6 +140,7 @@ export interface UserIdentity {
 
 export interface ProjectSummary {
   id: string;
+  name?: string;
   status: ProjectState["status"];
   updated_at?: number | null;
   subject_name: string;
@@ -167,6 +170,16 @@ export async function listProjects(): Promise<ProjectSummary[]> {
 export async function fetchProject(projectId: string): Promise<ProjectState> {
   const res = await fetch(`/api/projects/${projectId}`);
   if (!res.ok) throw new Error(`Project not found (${res.status})`);
+  return res.json();
+}
+
+export async function renameProject(projectId: string, name: string): Promise<ProjectState> {
+  const res = await fetch(`/api/projects/${projectId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) throw new Error(`Failed to rename project (${res.status})`);
   return res.json();
 }
 

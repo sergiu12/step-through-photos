@@ -254,6 +254,7 @@ class ProjectState(BaseModel):
     """Full persisted state of a Step Through Photos project."""
 
     id: str
+    name: str = ""
     owner_email: str = "local-dev"
     updated_at: float | None = None
     status: JobStatus = "draft"
@@ -268,6 +269,7 @@ class ProjectState(BaseModel):
     completed_at: float | None = None
     elapsed_sec: float | None = None
     estimated_total_sec: float | None = None
+    stalled: bool = False
     error: str | None = None
     activity_log: list[str] = Field(default_factory=list)
 

@@ -302,3 +302,35 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     assert probe.has_video and probe.has_audio
     assert probe.width == 1280 and probe.height == 720
     assert probe.duration_sec > 2.5
+
+    # Simulate a server restart mid-run: mark status=generating_clips with clip 0 & 1 ready, clip 2 queued
+    resumed_state = manager.get_project(project.id)
+    resumed_state.status = "generating_clips"
+    resumed_state.pairs[2].status = "queued"
+    resumed_state.pairs[2].clip_storage_key = None
+    manager.save_project(resumed_state)
+
+    # Fresh JobManager (empty in-memory _tasks) must detect stalled=True
+    restarted_manager = JobManager(storage=storage)
+    detected = restarted_manager.get_project(project.id)
+    assert detected.stalled is True
+
+    # Resuming must skip subject analysis, story director, clean plates, AND already-ready clips 0 & 1
+    analyze_mock = AsyncMock()
+    director_mock = AsyncMock()
+    nb3_mock = AsyncMock()
+    omni_mock = AsyncMock(return_value=(clip_bytes, "gemini-omni-1.2-flash"))
+
+    with (
+        patch("step_through_agent.workflows.common_stages.analyze_subject_with_gemini4", new=analyze_mock),
+        patch("step_through_agent.workflows.frozen_world._direct_frozen_world_story", new=director_mock),
+        patch("step_through_agent.workflows.frozen_world.generate_clean_plate_nb3", new=nb3_mock),
+        patch("step_through_agent.workflows.common_stages.generate_pair_clip_omni", new=omni_mock),
+    ):
+        resumed = await run_pipeline_for_project(detected, storage=storage)
+
+    assert resumed.status == "completed"
+    assert analyze_mock.call_count == 0
+    assert director_mock.call_count == 0
+    assert nb3_mock.call_count == 0
+    assert omni_mock.call_count == 1  # ONLY the 1 remaining scene was generated!

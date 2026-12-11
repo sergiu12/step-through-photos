@@ -70,11 +70,25 @@ class JobManager:
         projects.sort(key=lambda p: p.updated_at or p.started_at or 0.0, reverse=True)
         return projects[:limit]
 
+    def is_actively_running(self, project_id: str) -> bool:
+        task = self._tasks.get(project_id)
+        return bool(task and not task.done())
+
     def get_project(self, project_id: str) -> ProjectState:
         key = self._state_key(project_id)
         if not self.storage.exists(key):
             raise KeyError(f"Project not found: {project_id}")
-        return ProjectState.model_validate(self.storage.read_json(key))
+        proj = ProjectState.model_validate(self.storage.read_json(key))
+        active_statuses = {
+            "analyzing",
+            "directing",
+            "preparing_frames",
+            "generating_clips",
+            "qa_checking",
+            "stitching",
+        }
+        proj.stalled = proj.status in active_statuses and not self.is_actively_running(project_id)
+        return proj
 
     def save_project(self, project: ProjectState) -> None:
         project.updated_at = time.time()
@@ -98,6 +112,13 @@ class JobManager:
         project.photos.append(item)
         self.save_project(project)
         return item
+
+    def rename_project(self, project_id: str, name: str) -> ProjectState:
+        with self._locks[project_id]:
+            project = self.get_project(project_id)
+            project.name = name.strip()[:100]
+            self.save_project(project)
+            return project
 
     def delete_photo(self, project_id: str, photo_id: str) -> ProjectState:
         project = self.get_project(project_id)
@@ -178,7 +199,9 @@ class JobManager:
 
         project.status = "analyzing"
         project.error = None
-        project.started_at = time.time()
+        project.stalled = False
+        if project.started_at is None:
+            project.started_at = time.time()
         project.completed_at = None
         project.elapsed_sec = None
         project.estimated_total_sec = estimate_pipeline_duration_sec(
@@ -186,7 +209,11 @@ class JobManager:
             project.config,
             max_parallel_clips=self.settings.max_parallel_clips,
         )
-        project.activity_log = ["Starting Step Through Photos ADK pipeline..."]
+        resuming = any(p.status == "ready" for p in project.pairs)
+        if resuming:
+            project.activity_log.append("Resuming pipeline from saved progress...")
+        else:
+            project.activity_log = ["Starting Step Through Photos ADK pipeline..."]
         self.save_project(project)
 
         async def _runner() -> None:

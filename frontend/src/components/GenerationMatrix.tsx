@@ -37,7 +37,8 @@ export function GenerationMatrix({
 }: GenerationMatrixProps) {
   const photoById = Object.fromEntries(project.photos.map((p) => [p.id, p]));
   const currentStageIdx = STAGE_STEPS.findIndex((s) => s.id === project.status);
-  const isFinished = project.status === "completed" || project.status === "failed";
+  const isFinished =
+    project.status === "completed" || project.status === "failed" || Boolean(project.stalled);
 
   // Live 1-second timer tick while pipeline is active
   const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
@@ -189,6 +190,71 @@ export function GenerationMatrix({
             );
           })}
         </div>
+
+        {project.stalled && !project.error && (
+          <div
+            data-testid="stalled-recovery-banner"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200"
+          >
+            <span>
+              Generation was interrupted by a server restart. All uploaded photos, clean plates, and{" "}
+              <strong>
+                {project.pairs.filter((p) => p.status === "ready").length}/{project.pairs.length}
+              </strong>{" "}
+              completed scenes are saved.
+            </span>
+            <button
+              type="button"
+              data-testid="resume-generation-btn"
+              onClick={onResumeGeneration}
+              className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              Resume From Where It Stopped
+            </button>
+          </div>
+        )}
+
+        {project.stalled && !project.error && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200">
+            <span>
+              Generation was interrupted (server restart or disconnect). All uploaded photos,
+              clean plates, and completed clips are saved — click Resume to pick up right where it
+              left off.
+            </span>
+            <button
+              type="button"
+              data-testid="resume-stalled-btn"
+              onClick={onResumeGeneration}
+              className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              Resume From Saved Progress
+            </button>
+          </div>
+        )}
+
+        {project.stalled && !project.error && (
+          <div
+            data-testid="stalled-recovery-banner"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200"
+          >
+            <span>
+              Generation was interrupted by a server restart or disconnect. All uploaded photos,
+              clean plates, and{" "}
+              <strong>
+                {project.pairs.filter((p) => p.status === "ready").length}/{project.pairs.length}
+              </strong>{" "}
+              completed scenes are saved.
+            </span>
+            <button
+              type="button"
+              data-testid="resume-stalled-btn"
+              onClick={onResumeGeneration}
+              className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              Resume From Saved Progress
+            </button>
+          </div>
+        )}
 
         {project.error && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">

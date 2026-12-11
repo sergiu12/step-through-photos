@@ -139,7 +139,28 @@ class SubjectAnalyzerStage(BaseAgent):
     ) -> AsyncGenerator[Event, None]:
         storage, callback, settings = get_runtime(ctx)
         project = load_project(ctx, storage)
+        # Resume optimization: reuse existing SubjectProfile if all photo IDs match
+        photo_ids = [p.id for p in sorted(project.photos, key=lambda x: x.order_index)]
+        if (
+            project.subject_profile is not None
+            and [a.photo_id for a in project.subject_profile.photos] == photo_ids
+        ):
+            msg = f"Resuming with saved subject profile for '{project.subject_profile.subject_name}'."
+            await save_and_notify(ctx, project, storage, callback, msg)
+            yield text_event(self.name, msg)
+            return
+
         project.status = "analyzing"
+        photo_ids = [p.id for p in sorted(project.photos, key=lambda p: p.order_index)]
+        if (
+            project.subject_profile is not None
+            and [a.photo_id for a in project.subject_profile.photos] == photo_ids
+        ):
+            msg = f"Reusing saved subject profile for '{project.subject_profile.subject_name}'."
+            await save_and_notify(ctx, project, storage, callback, msg)
+            yield text_event(self.name, msg)
+            return
+
         await save_and_notify(
             ctx,
             project,
