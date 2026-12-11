@@ -7,6 +7,8 @@ import json
 import mimetypes
 import os
 from collections.abc import AsyncGenerator
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as pkg_version
 from pathlib import Path
 from typing import Annotated
 
@@ -25,6 +27,10 @@ from step_through_agent.workflows.registry import list_workflows
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
+try:
+    APP_VERSION = pkg_version("step-through-photos")
+except PackageNotFoundError:
+    APP_VERSION = "0.2.0"
 
 
 class UpdateProjectRequest(BaseModel):
@@ -85,6 +91,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
+            "version": APP_VERSION,
             "ffmpeg": check_ffmpeg_available(),
             "storage": "gcs" if cfg.gcs_bucket else "local",
             "workflows": [w.id for w in list_workflows()],

@@ -1,4 +1,4 @@
-# Step Through Photos
+# Step Through Photos (v0.2.0)
 
 Turn an ordered sequence of photos of a person into a single, seamless cinematic video. Upload photos, drag to order them, click directly on the person in each photo, and watch **Step Through Photos** animate that person moving naturally through each scene and transitioning into the next photo — generating every photo pair **in parallel** and stitching them into one continuous video.
 
@@ -134,7 +134,7 @@ uv run pytest tests/e2e/test_ui_e2e.py -v
 
 ## Version
 
-Current version: `0.1.0`
+Current version: `0.2.0`
 
 ## License
 

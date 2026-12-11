@@ -12,6 +12,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { ProjectSummary, UserIdentity } from "../api/client";
+import pkg from "../../package.json";
 
 interface HeaderProps {
   activeStep: "studio" | "generating" | "theater";
@@ -46,9 +47,17 @@ export function Header({
             <Clapperboard className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-sm font-semibold tracking-tight text-white">
-              Step Through Photos
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-semibold tracking-tight text-white">
+                Step Through Photos
+              </h1>
+              <span
+                data-testid="app-version-badge"
+                className="rounded-md border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300"
+              >
+                v{pkg.version}
+              </span>
+            </div>
             <p className="text-[11px] text-zinc-400">
               Parallel First-to-Last Frame Video Studio
             </p>
