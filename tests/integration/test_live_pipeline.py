@@ -1,11 +1,11 @@
 """Live Vertex AI end-to-end QA test using all 4 realistic QA photos of Daniel.
 
 Runs the full Google ADK SequentialAgent pipeline:
-  Gemini 4 Argon (Subject Analyzer)
-  -> Gemini 4 Neon (Transition Director)
+  Gemini 4 Neon (Subject Analyzer)
+  -> Gemini 4 Hydrogen (Transition Director)
   -> Nano Banana 2.1 / Pro (Frame Prep)
   -> Omni 1.2 Flash (3 parallel first->last frame clips)
-  -> Gemini 4 Argon (Visual QA Critic)
+  -> Gemini 4 Neon (Visual QA Critic)
   -> FFmpeg (Seamless stitched MP4)
 """
 

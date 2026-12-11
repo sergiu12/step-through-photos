@@ -56,8 +56,8 @@ METADATA = WorkflowMetadata(
     video_model="gemini-omni-1.2-flash",
     supports_multi_scene=False,
     stages=[
-        "Subject Analyzer (Gemini 4 Argon)",
-        "Transition Director (Gemini 4 Neon)",
+        "Subject Analyzer (Gemini 4 Neon)",
+        "Transition Director (Gemini 4 Hydrogen)",
         "Frame Prep (Nano Banana 2.1 / Pro)",
         "Parallel Clip Gen (Omni 1.2 + Visual QA)",
         "FFmpeg Stitch + Audio Crossfade",

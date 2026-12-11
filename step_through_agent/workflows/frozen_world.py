@@ -7,7 +7,7 @@ pose, solo or crowded group, indoor or outdoor):
   and `appearance_traits`.
 - `NanoBanana3KeyframeStage` generates ONE deduplicated clean plate `C_i` per photo
   (removing ONLY the pinned person AND their `held_props`, reconstructing the vacated
-  space behind them, and self-auditing each clean plate with Gemini 4 Argon).
+  space behind them, and self-auditing each clean plate with Gemini 4 Neon).
 - Universal seamless scene graph (zero duplicate-person spawning):
     With bridge (default): P_0 -> C_0 -> C_1 -> P_1 -> C_1 -> C_2 -> P_2 ...
       1. photo_exit     (P_i -> C_i)   : time-stopped statue lock; ONLY subject unfreezes & walks off-screen
@@ -68,8 +68,8 @@ METADATA = WorkflowMetadata(
     video_model="gemini-omni-1.2-flash",
     supports_multi_scene=True,
     stages=[
-        "Generalized Subject, Prop & Evolution Analyzer (Gemini 4 Argon)",
-        "Frozen-World Story Director (Gemini 4 Neon)",
+        "Generalized Subject, Prop & Evolution Analyzer (Gemini 4 Neon)",
+        "Frozen-World Story Director (Gemini 4 Hydrogen)",
         "Parallel Clean Plates + Clean-Plate QA (Nano Banana 3)",
         "Parallel Multi-Scene Video Render (Omni 1.2 + Still-World QA)",
         "FFmpeg Stitch + 150ms Audio Crossfade",
@@ -347,7 +347,7 @@ async def _direct_frozen_world_story(
 
 
 class FrozenWorldStoryDirectorStage(BaseAgent):
-    """ADK Stage: Plan generalized entrance/exit story & clean-plate scene graph with Gemini 4 Neon."""
+    """ADK Stage: Plan generalized entrance/exit story & clean-plate scene graph with Gemini 4 Hydrogen."""
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         storage, callback, settings = get_runtime(ctx)

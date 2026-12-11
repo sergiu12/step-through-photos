@@ -2,7 +2,7 @@
 
 Implements the recipes documented in `.agents/skills/nano-banana-3/SKILL.md`:
   1. Clean-plate person + held-prop removal (empty chair/spot, frozen bystanders)
-  2. Automated Gemini 4 Argon clean-plate self-audit with 1x targeted retry
+  2. Automated Gemini 4 Neon clean-plate self-audit with 1x targeted retry
   3. Staging/bridge keyframe generation with `thinking_level="high"`
 """
 
@@ -35,7 +35,7 @@ async def _audit_clean_plate_with_gemini4(
     held_props: list[str],
     settings: Settings,
 ) -> CleanPlateQAResult:
-    """Verify with Gemini 4 Argon that the subject & held props are removed and bystanders preserved."""
+    """Verify with Gemini 4 Neon that the subject & held props are removed and bystanders preserved."""
     client = create_genai_client(settings)
     props_desc = ", ".join(held_props) if held_props else "(none specified)"
     parts: list[types.Part] = [
@@ -81,7 +81,7 @@ async def generate_clean_plate_nb3(
     """Generate a clean-plate photo with ONLY the pinned person & their held props removed.
 
     Passes [original_image, crosshair_reference_image] to `gemini-nano-banana-3` with
-    `thinking_level="high"`, then optionally audits the clean plate with Gemini 4 Argon
+    `thinking_level="high"`, then optionally audits the clean plate with Gemini 4 Neon
     and performs 1 targeted retry if any subject/prop residue or bystander drift is detected.
     """
     cfg = settings or get_settings()

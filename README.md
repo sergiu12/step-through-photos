@@ -16,11 +16,11 @@ Turn an ordered sequence of photos of a person into a single, seamless cinematic
 ```mermaid
 flowchart LR
     U["Web Studio UI\n(Upload · Order · Pin Person)"] --> S["FastAPI + ADK Server\n(Cloud Run + IAP)"]
-    S --> A1["1. Subject Analyzer\n(Gemini 4 Argon)"]
+    S --> A1["1. Subject Analyzer\n(Gemini 4 Neon)"]
     A1 --> A2["2. Transition Director\n(Gemini 4 Neon)"]
     A2 --> A3["3. Parallel Frame Prep\n(Nano Banana 2.1 / Pro)"]
     A3 --> A4["4. Parallel Clip Gen\n(Omni 1.2 Flash\nFirst & Last Frame)"]
-    A4 --> A5["5. Visual QA Critic\n(Gemini 4 Argon)"]
+    A4 --> A5["5. Visual QA Critic\n(Gemini 4 Neon)"]
     A5 --> A6["6. Seamless Stitcher\n(FFmpeg)"]
     A6 --> GCS["Storage\n(GCS / Local FS)"]
 ```
@@ -29,8 +29,8 @@ flowchart LR
 
 | Role | Default Model ID | Escalation / Notes |
 | --- | --- | --- |
-| Subject Vision Analysis & QA Critic | `gemini-4-argon` | Grounding `(x, y)` person pins, evolution tracking & verifying clip start/end/still-world fidelity |
-| Transition & Story Director | `gemini-4-neon` | Choreographs direct pair transitions or multi-scene frozen-world entry/exit stories |
+| Subject Vision Analysis & QA Critic | `gemini-4-neon` | Grounding `(x, y)` person pins, evolution tracking & verifying clip start/end/still-world fidelity |
+| Transition & Story Director | `gemini-4-hydrogen` | Choreographs direct pair transitions or multi-scene frozen-world entry/exit stories |
 | Frame Prep (Direct Pair Workflow) | `gemini-nano-banana-2.1` | Escalates to **Nano Banana Pro** (`gemini-3-pro-image`) for complex scenes or large aspect-ratio gaps |
 | Clean Plates & Staging Keyframes (Frozen World Workflow) | `gemini-nano-banana-3` | Removes ONLY the target person (e.g., empty chair) & creates exit staging frames with `thinking_level="high"` |
 | First-to-Last Frame Video Generation | `gemini-omni-1.2-flash` | Runs all scenes in parallel via the Gen AI Interactions API |

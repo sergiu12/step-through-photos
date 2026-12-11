@@ -25,8 +25,8 @@ class Settings:
     gemini_api_key: str | None = os.getenv("GEMINI_API_KEY") or None
 
     # Models — Gemini 4 (reasoning/director), Nano Banana 2.1 / Pro / 3 (image), Omni 1.2 (video)
-    director_model: str = os.getenv("GEMINI_DIRECTOR_MODEL", "gemini-4-neon")
-    reasoning_model: str = os.getenv("GEMINI_REASONING_MODEL", "gemini-4-argon")
+    director_model: str = os.getenv("GEMINI_DIRECTOR_MODEL", "gemini-4-hydrogen")
+    reasoning_model: str = os.getenv("GEMINI_REASONING_MODEL", "gemini-4-neon")
     nano_banana_default_model: str = os.getenv(
         "NANO_BANANA_DEFAULT_MODEL", "gemini-nano-banana-2.1"
     )
@@ -55,8 +55,8 @@ def get_settings() -> Settings:
         gcp_project=os.getenv("GOOGLE_CLOUD_PROJECT", "sergiu-demos"),
         gcp_location=os.getenv("GOOGLE_CLOUD_LOCATION", "global"),
         gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
-        director_model=os.getenv("GEMINI_DIRECTOR_MODEL", "gemini-4-neon"),
-        reasoning_model=os.getenv("GEMINI_REASONING_MODEL", "gemini-4-argon"),
+        director_model=os.getenv("GEMINI_DIRECTOR_MODEL", "gemini-4-hydrogen"),
+        reasoning_model=os.getenv("GEMINI_REASONING_MODEL", "gemini-4-neon"),
         nano_banana_default_model=os.getenv(
             "NANO_BANANA_DEFAULT_MODEL", "gemini-nano-banana-2.1"
         ),

@@ -1,4 +1,4 @@
-"""Automated Video Quality Evaluator (FFprobe + Contact Sheet + Gemini 4 Argon Rubric).
+"""Automated Video Quality Evaluator (FFprobe + Contact Sheet + Gemini 4 Neon Rubric).
 
 Usage:
   uv run python tests/qa/evaluate_video_quality.py path/to/final.mp4 \
@@ -23,7 +23,7 @@ from step_through_agent.tools.video_stitcher import probe_video
 
 
 class VideoQualityReport(BaseModel):
-    """Structured rubric report produced by Gemini 4 Argon."""
+    """Structured rubric report produced by Gemini 4 Neon."""
 
     workflow_id: str
     subject_isolation_score: float = Field(
@@ -76,7 +76,7 @@ def evaluate_video(
     workflow_id: str = "frozen_world_walkthrough",
     min_score: float = 7.0,
 ) -> VideoQualityReport:
-    """Evaluate technical specs + multimodal visual/audio quality via Gemini 4 Argon."""
+    """Evaluate technical specs + multimodal visual/audio quality via Gemini 4 Neon."""
     probe = probe_video(video_path)
     if not probe.has_video or probe.width <= 0 or probe.duration_sec <= 0:
         raise ValueError(f"Invalid video file: {probe}")

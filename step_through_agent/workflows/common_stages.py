@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 async def analyze_subject_with_gemini4(
     project: ProjectState, storage: StorageBackend, settings: Settings
 ) -> SubjectProfile:
-    """Use Gemini 4 Argon to ground the pinned person across all ordered photos."""
+    """Use Gemini 4 Neon to ground the pinned person across all ordered photos."""
     client = create_genai_client(settings)
     ordered = sorted(project.photos, key=lambda p: p.order_index)
     parts: list[types.Part] = [
@@ -83,7 +83,7 @@ async def evaluate_clip_qa_with_gemini4(
     still_world_lock: bool,
     settings: Settings,
 ) -> ClipQAResult:
-    """Use Gemini 4 Argon to inspect extracted first/mid/last frames against origin & target."""
+    """Use Gemini 4 Neon to inspect extracted first/mid/last frames against origin & target."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         clip_path = tmp_dir / f"scene_{pair_index}.mp4"
@@ -231,7 +231,7 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                             project,
                             storage,
                             callback,
-                            f"{label}: running Gemini 4 Argon visual QA...",
+                            f"{label}: running Gemini 4 Neon visual QA...",
                         )
 
                     try:
