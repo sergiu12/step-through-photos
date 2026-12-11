@@ -210,6 +210,17 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                 best_model: str = settings.omni_video_model
                 qa_result: ClipQAResult | None = None
 
+                async def _on_safety_retry(retry_num: int, max_r: int, _rewritten: str) -> None:
+                    async with state_lock:
+                        pair.status = "retrying"
+                        await save_and_notify(
+                            ctx,
+                            project,
+                            storage,
+                            callback,
+                            f"{label}: safety filter triggered (retry {retry_num}/{max_r}); rephrasing prompt neutrally...",
+                        )
+
                 for attempt in range(settings.max_qa_retries + 1):
                     video_bytes, model_used = await generate_pair_clip_omni(
                         origin_image_bytes=origin_bytes,
@@ -217,6 +228,7 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                         prompt=prompt,
                         aspect_ratio=project.config.aspect_ratio,
                         duration_sec=project.config.clip_duration_sec,
+                        on_safety_retry=_on_safety_retry,
                         settings=settings,
                     )
                     best_bytes = video_bytes

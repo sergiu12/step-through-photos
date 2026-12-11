@@ -8,6 +8,7 @@ Implements the recipes documented in `.agents/skills/nano-banana-3/SKILL.md`:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import logging
@@ -24,6 +25,7 @@ from step_through_agent.tools.image_prep import (
     _extract_image_bytes_from_interaction,
     draw_pin_overlay,
 )
+from step_through_agent.tools.video_gen import is_safety_filter_error, rephrase_prompt_for_safety
 
 logger = logging.getLogger(__name__)
 
@@ -126,20 +128,57 @@ async def generate_clean_plate_nb3(
         if ref_b64:
             input_parts.append({"type": "image", "data": ref_b64, "mime_type": "image/jpeg"})
 
-        def _call() -> object:
-            return client.interactions.create(
-                model=model_id,
-                input=input_parts,
-                generation_config={"thinking_level": "high"},
-                response_format={
-                    "type": "image",
-                    "aspect_ratio": aspect_ratio,
-                    "image_size": image_size,
-                },
-            )
+        max_safety = max(0, cfg.max_safety_retries)
+        active_prompt = text_prompt
+        raw_out: bytes | None = None
+        for safety_attempt in range(max_safety + 1):
+            parts_for_attempt = [
+                {"type": "text", "text": active_prompt},
+                *input_parts[1:],
+            ]
 
-        interaction = await run_with_retry(_call, attempts=3, label=f"nb3_clean_plate({model_id})")
-        raw_out = _extract_image_bytes_from_interaction(interaction)
+            def _call(p: list[dict[str, str]] = parts_for_attempt) -> object:
+                return client.interactions.create(
+                    model=model_id,
+                    input=p,
+                    generation_config={"thinking_level": "high"},
+                    response_format={
+                        "type": "image",
+                        "aspect_ratio": aspect_ratio,
+                        "image_size": image_size,
+                    },
+                )
+
+            try:
+                interaction = await asyncio.to_thread(_call)
+            except Exception as exc:
+                if is_safety_filter_error(exc) and safety_attempt < max_safety:
+                    next_retry = safety_attempt + 1
+                    logger.warning(
+                        "Nano Banana 3 hit safety filter (retry %d/%d); rephrasing neutrally.",
+                        next_retry,
+                        max_safety,
+                    )
+                    active_prompt = await rephrase_prompt_for_safety(
+                        active_prompt, retry_number=next_retry, settings=cfg
+                    )
+                    await asyncio.sleep(1.0)
+                    continue
+                if is_safety_filter_error(exc):
+                    raise
+                interaction = await run_with_retry(
+                    _call, attempts=2, label=f"nb3_clean_plate({model_id})"
+                )
+
+            raw_out = _extract_image_bytes_from_interaction(interaction)
+            if raw_out:
+                break
+            if safety_attempt < max_safety:
+                active_prompt = await rephrase_prompt_for_safety(
+                    active_prompt, retry_number=safety_attempt + 1, settings=cfg
+                )
+                await asyncio.sleep(1.0)
+
         if not raw_out:
             raise RuntimeError(f"Nano Banana 3 ({model_id}) returned no image bytes for clean plate.")
         with Image.open(io.BytesIO(raw_out)) as img:
