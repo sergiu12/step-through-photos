@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import tempfile
+import time
 from pathlib import Path
 
 from google.adk.apps import App
@@ -13,7 +14,7 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 from step_through_agent.config import Settings, get_settings
-from step_through_agent.schemas import ProjectState
+from step_through_agent.schemas import ProjectState, estimate_pipeline_duration_sec
 from step_through_agent.tools.storage import StorageBackend, create_storage
 from step_through_agent.tools.video_gen import generate_pair_clip_omni
 from step_through_agent.tools.video_stitcher import probe_video, stitch_clips
@@ -50,6 +51,15 @@ async def run_pipeline_for_project(
     """Execute the ADK SequentialAgent pipeline selected by `project.config.workflow_id`."""
     cfg = settings or get_settings()
     store = storage or create_storage(cfg)
+    if project.started_at is None:
+        project.started_at = time.time()
+    if project.estimated_total_sec is None:
+        project.estimated_total_sec = estimate_pipeline_duration_sec(
+            len(project.photos), project.config, max_parallel_clips=cfg.max_parallel_clips
+        )
+    project.completed_at = None
+    project.elapsed_sec = None
+    store.write_json(f"projects/{project.id}/state.json", project.model_dump(mode="json"))
     workflow = get_workflow(project.config.workflow_id)
     workflow_app = App(root_agent=workflow.build_agent(), name="step_through_agent")
 
@@ -88,6 +98,9 @@ async def run_pipeline_for_project(
         logger.exception("ADK pipeline failed for project %s", project.id)
         project = ProjectState.model_validate(store.read_json(f"projects/{project.id}/state.json"))
         project.status = "failed"
+        project.completed_at = time.time()
+        if project.started_at is not None:
+            project.elapsed_sec = round(max(0.0, project.completed_at - project.started_at), 1)
         project.error = str(exc)
         store.write_json(f"projects/{project.id}/state.json", project.model_dump(mode="json"))
         if on_progress:

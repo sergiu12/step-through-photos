@@ -284,6 +284,10 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
         result = await run_pipeline_for_project(project, storage=storage)
 
     assert result.status == "completed"
+    assert result.started_at is not None
+    assert result.completed_at is not None
+    assert result.elapsed_sec is not None and result.elapsed_sec >= 0.0
+    assert result.estimated_total_sec is not None and result.estimated_total_sec > 100.0
     assert len(result.pairs) == 3
     assert [p.scene_type for p in result.pairs] == [
         "photo_exit",

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 import uuid
 from collections import defaultdict
 
@@ -16,6 +17,7 @@ from step_through_agent.schemas import (
     PhotoItem,
     ProjectState,
     SubjectPin,
+    estimate_pipeline_duration_sec,
 )
 from step_through_agent.tools.image_prep import normalize_uploaded_photo
 from step_through_agent.tools.storage import StorageBackend, create_storage
@@ -153,6 +155,14 @@ class JobManager:
 
         project.status = "analyzing"
         project.error = None
+        project.started_at = time.time()
+        project.completed_at = None
+        project.elapsed_sec = None
+        project.estimated_total_sec = estimate_pipeline_duration_sec(
+            len(project.photos),
+            project.config,
+            max_parallel_clips=self.settings.max_parallel_clips,
+        )
         project.activity_log = ["Starting Step Through Photos ADK pipeline..."]
         self.save_project(project)
 

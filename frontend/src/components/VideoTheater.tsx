@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { ArrowLeft, Download, RefreshCw, ShieldCheck } from "lucide-react";
-import { mediaUrl, ProjectState } from "../api/client";
+import { formatDuration, mediaUrl, ProjectState } from "../api/client";
 
 interface VideoTheaterProps {
   project: ProjectState;
@@ -55,6 +55,7 @@ export function VideoTheater({
               {project.pairs.length} seamless transitions ·{" "}
               {project.final_duration_sec ? `${project.final_duration_sec.toFixed(1)}s` : "Ready"}{" "}
               · {project.config.aspect_ratio}
+              {project.elapsed_sec ? ` · Rendered in ${formatDuration(project.elapsed_sec)}` : ""}
             </p>
           </div>
           <div className="flex items-center gap-2">

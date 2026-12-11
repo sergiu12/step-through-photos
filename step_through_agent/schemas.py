@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -261,5 +262,43 @@ class ProjectState(BaseModel):
     pairs: list[PairProgress] = Field(default_factory=list)
     final_video_key: str | None = None
     final_duration_sec: float | None = None
+    started_at: float | None = None
+    completed_at: float | None = None
+    elapsed_sec: float | None = None
+    estimated_total_sec: float | None = None
     error: str | None = None
     activity_log: list[str] = Field(default_factory=list)
+
+
+def estimate_pipeline_duration_sec(
+    num_photos: int,
+    config: GenerationConfig,
+    *,
+    max_parallel_clips: int = 4,
+) -> float:
+    """Estimate end-to-end wall-clock runtime (seconds) from empirical Vertex AI timings."""
+    if num_photos < 2:
+        return 0.0
+    parallel = max(1, max_parallel_clips)
+    num_pairs = num_photos - 1
+    is_frozen = config.workflow_id == "frozen_world_walkthrough"
+
+    analyze_sec = 10.0 + 2.0 * num_photos
+    direct_sec = 10.0
+
+    if is_frozen:
+        num_clean_plates = num_photos if config.include_world_dissolve_bridge else num_pairs
+        clean_plate_waves = math.ceil(num_clean_plates / parallel)
+        prep_sec = clean_plate_waves * (38.0 if config.enable_visual_qa else 26.0)
+        scenes_per_pair = 3 if config.include_world_dissolve_bridge else 2
+    else:
+        prep_sec = 10.0
+        scenes_per_pair = 1
+
+    total_scenes = num_pairs * scenes_per_pair
+    clip_waves = math.ceil(total_scenes / parallel)
+    per_wave_sec = 115.0 if config.enable_visual_qa else 90.0
+    video_sec = clip_waves * per_wave_sec
+    stitch_sec = 6.0 + 1.5 * total_scenes
+
+    return round(analyze_sec + direct_sec + prep_sec + video_sec + stitch_sec, 1)

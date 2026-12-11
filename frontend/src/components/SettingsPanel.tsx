@@ -1,6 +1,17 @@
-import { CheckCircle2, Circle, Layers, Play, ShieldCheck, Sliders, Sparkles } from "lucide-react";
+import {
+  CheckCircle2,
+  Circle,
+  Clock,
+  Layers,
+  Play,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+} from "lucide-react";
 import {
   AspectRatio,
+  estimatePipelineDurationSec,
+  formatDuration,
   GenerationConfig,
   NanoBananaMode,
   PhotoItem,
@@ -33,6 +44,7 @@ export function SettingsPanel({
   const sceneCount = pairCount * scenesPerPair;
   const ready = photos.length >= 2 && pinnedCount === photos.length && !isGenerating;
   const estimatedDuration = sceneCount * config.clip_duration_sec;
+  const estimatedRenderSec = estimatePipelineDurationSec(photos.length, config);
 
   return (
     <aside className="flex w-full flex-col gap-3.5 rounded-2xl border border-white/10 bg-[#111115] p-4 lg:w-84 lg:shrink-0">
@@ -249,6 +261,21 @@ export function SettingsPanel({
           </span>
         </div>
       </div>
+
+      {photos.length >= 2 && (
+        <div
+          data-testid="estimated-render-time"
+          className="flex items-center justify-between rounded-lg border border-white/10 bg-zinc-950/90 px-3 py-2 text-[11px]"
+        >
+          <span className="flex items-center gap-1.5 text-zinc-400">
+            <Clock className="h-3.5 w-3.5 text-amber-400" />
+            Est. generation time
+          </span>
+          <span className="font-mono font-semibold text-zinc-200">
+            ~{formatDuration(estimatedRenderSec)}
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">

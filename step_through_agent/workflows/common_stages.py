@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import tempfile
+import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
@@ -332,6 +333,9 @@ class VideoStitcherStage(BaseAgent):
 
         project.final_video_key = final_key
         project.final_duration_sec = round(probe.duration_sec, 2)
+        project.completed_at = time.time()
+        if project.started_at is not None:
+            project.elapsed_sec = round(max(0.0, project.completed_at - project.started_at), 1)
         project.status = "completed"
         msg = f"Final video complete ({project.final_duration_sec:.1f}s, {probe.width}x{probe.height})."
         await save_and_notify(ctx, project, storage, callback, msg)

@@ -31,7 +31,7 @@ def test_ui_end_to_end_journey(qa_photos):
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
-            viewport={"width": 1440, "height": 960},
+            viewport={"width": 1440, "height": 1100},
             extra_http_headers=extra_headers,
         )
         page = context.new_page()
@@ -81,7 +81,8 @@ def test_ui_end_to_end_journey(qa_photos):
             page.get_by_test_id("active-subject-pin").wait_for(state="visible", timeout=5000)
             assert "Pinned" in page.get_by_test_id(f"pin-badge-{idx}").inner_text()
 
-        # 6. Verify Generate Video button is now enabled
+        # 6. Verify estimated render time & Generate Video button are visible/enabled
+        page.get_by_test_id("estimated-render-time").wait_for(state="visible", timeout=5000)
         gen_btn = page.get_by_test_id("generate-video-btn")
         assert gen_btn.is_enabled()
 

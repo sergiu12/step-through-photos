@@ -81,8 +81,46 @@ export interface ProjectState {
   pairs: PairProgress[];
   final_video_key?: string | null;
   final_duration_sec?: number | null;
+  started_at?: number | null;
+  completed_at?: number | null;
+  elapsed_sec?: number | null;
+  estimated_total_sec?: number | null;
   error?: string | null;
   activity_log: string[];
+}
+
+export function estimatePipelineDurationSec(
+  numPhotos: number,
+  config: GenerationConfig,
+  maxParallelClips = 4
+): number {
+  if (numPhotos < 2) return 0;
+  const parallel = Math.max(1, maxParallelClips);
+  const numPairs = numPhotos - 1;
+  const isFrozen = config.workflow_id === "frozen_world_walkthrough";
+
+  const analyzeSec = 10 + 2 * numPhotos;
+  const directSec = 10;
+  let prepSec = 10;
+  let scenesPerPair = 1;
+  if (isFrozen) {
+    const numCleanPlates = config.include_world_dissolve_bridge ? numPhotos : numPairs;
+    prepSec = Math.ceil(numCleanPlates / parallel) * (config.enable_visual_qa ? 38 : 26);
+    scenesPerPair = config.include_world_dissolve_bridge ? 3 : 2;
+  }
+  const totalScenes = numPairs * scenesPerPair;
+  const clipWaves = Math.ceil(totalScenes / parallel);
+  const videoSec = clipWaves * (config.enable_visual_qa ? 115 : 90);
+  const stitchSec = 6 + 1.5 * totalScenes;
+  return Math.round(analyzeSec + directSec + prepSec + videoSec + stitchSec);
+}
+
+export function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  if (mins === 0) return `${rem}s`;
+  return `${mins}m ${String(rem).padStart(2, "0")}s`;
 }
 
 export function mediaUrl(projectId: string, storageKey: string): string {

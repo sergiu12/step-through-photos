@@ -1,5 +1,19 @@
-import { ArrowRight, CheckCircle2, Loader2, ShieldCheck, Sparkles, XCircle } from "lucide-react";
-import { mediaUrl, ProjectState } from "../api/client";
+import { useEffect, useState } from "react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  ShieldCheck,
+  Sparkles,
+  XCircle,
+} from "lucide-react";
+import {
+  estimatePipelineDurationSec,
+  formatDuration,
+  mediaUrl,
+  ProjectState,
+} from "../api/client";
 
 interface GenerationMatrixProps {
   project: ProjectState;
@@ -18,6 +32,44 @@ const STAGE_STEPS = [
 export function GenerationMatrix({ project, onOpenTheater }: GenerationMatrixProps) {
   const photoById = Object.fromEntries(project.photos.map((p) => [p.id, p]));
   const currentStageIdx = STAGE_STEPS.findIndex((s) => s.id === project.status);
+  const isFinished = project.status === "completed" || project.status === "failed";
+
+  // Live 1-second timer tick while pipeline is active
+  const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (isFinished) return;
+    const id = window.setInterval(() => setNowSec(Date.now() / 1000), 1000);
+    return () => window.clearInterval(id);
+  }, [isFinished]);
+
+  const estimatedTotalSec =
+    project.estimated_total_sec ||
+    estimatePipelineDurationSec(project.photos.length, project.config);
+  const elapsedSec =
+    project.elapsed_sec ??
+    (project.started_at ? Math.max(0, nowSec - project.started_at) : 0);
+  const remainingSec = Math.max(0, estimatedTotalSec - elapsedSec);
+
+  // Blend real stage/scene progress with smooth time-based progress (capped at 96% until done)
+  let progressPct = 0;
+  if (project.status === "completed") {
+    progressPct = 100;
+  } else if (project.status === "failed") {
+    progressPct = Math.min(96, Math.round((elapsedSec / Math.max(1, estimatedTotalSec)) * 100));
+  } else {
+    const readyCount = project.pairs.filter((p) => p.status === "ready").length;
+    const totalPairs = Math.max(1, project.pairs.length);
+    let stageProgress = 0.04;
+    if (project.status === "analyzing") stageProgress = 0.06;
+    else if (project.status === "directing") stageProgress = 0.12;
+    else if (project.status === "preparing_frames") stageProgress = 0.22;
+    else if (project.status === "generating_clips" || project.status === "qa_checking") {
+      stageProgress = 0.25 + 0.65 * (readyCount / totalPairs);
+    } else if (project.status === "stitching") stageProgress = 0.94;
+
+    const timeProgress = Math.min(0.95, elapsedSec / Math.max(1, estimatedTotalSec));
+    progressPct = Math.min(96, Math.max(3, Math.round(Math.max(stageProgress, timeProgress) * 100)));
+  }
 
   return (
     <div className="space-y-6">
@@ -44,6 +96,65 @@ export function GenerationMatrix({ project, onOpenTheater }: GenerationMatrixPro
               Watch Final Video
             </button>
           )}
+        </div>
+
+        {/* Live Timer & Estimated Progress Bar */}
+        <div className="mt-4 rounded-xl border border-white/10 bg-zinc-950/80 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-3 font-mono">
+              <span
+                data-testid="elapsed-timer"
+                className="inline-flex items-center gap-1.5 font-semibold text-white"
+              >
+                <Clock className="h-3.5 w-3.5 text-amber-400" />
+                Elapsed: {formatDuration(elapsedSec)}
+              </span>
+              {estimatedTotalSec > 0 && (
+                <span className="text-zinc-400">
+                  Est. total: ~{formatDuration(estimatedTotalSec)}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 font-mono text-[11px]">
+              <span className="text-zinc-400">
+                {project.status === "completed"
+                  ? "Finished"
+                  : project.status === "failed"
+                  ? "Stopped"
+                  : remainingSec > 5
+                  ? `~${formatDuration(remainingSec)} remaining`
+                  : "Wrapping up..."}
+              </span>
+              <span
+                data-testid="progress-percent"
+                className={`font-semibold ${
+                  project.status === "completed" ? "text-emerald-400" : "text-amber-300"
+                }`}
+              >
+                {progressPct}%
+              </span>
+            </div>
+          </div>
+
+          <div
+            role="progressbar"
+            aria-valuenow={progressPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            data-testid="generation-progress-bar"
+            className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-zinc-800"
+          >
+            <div
+              className={`h-full rounded-full transition-all duration-700 ease-out ${
+                project.status === "completed"
+                  ? "bg-emerald-500"
+                  : project.status === "failed"
+                  ? "bg-red-500"
+                  : "bg-gradient-to-r from-amber-400 via-orange-500 to-indigo-500"
+              }`}
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
