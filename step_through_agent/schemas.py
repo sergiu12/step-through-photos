@@ -12,9 +12,21 @@ NanoBananaMode = Literal["auto", "pro"]
 NanoBananaTier = Literal["none", "nano_banana_2_1", "nano_banana_pro", "nano_banana_3"]
 WorkflowId = str
 SceneType = Literal[
-    "direct_transition", "photo_exit", "world_dissolve", "world_morph", "photo_entrance"
+    "direct_transition",
+    "photo_exit",
+    "world_dissolve",
+    "world_morph",
+    "photo_entrance",
+    "env_evolution",
+    "subject_morph_arrival",
 ]
-KeyframeRole = Literal["original", "clean_plate", "exit_staging", "entrance_staging"]
+KeyframeRole = Literal[
+    "original",
+    "clean_plate",
+    "exit_staging",
+    "entrance_staging",
+    "origin_in_target_env",
+]
 PairStatus = Literal[
     "queued",
     "framing",
@@ -146,10 +158,11 @@ class FramePrepDecision(BaseModel):
 
 
 class KeyframeSpec(BaseModel):
-    """Specification for a Nano Banana 3 generated keyframe (clean plate or exit staging)."""
+    """Specification for a Nano Banana 3 generated keyframe (clean plate, staging, or bridge)."""
 
     keyframe_id: str
     photo_id: str
+    origin_photo_id: str | None = None
     role: KeyframeRole
     label: str
     edit_prompt: str = Field(
@@ -199,6 +212,18 @@ class StoryboardPlan(BaseModel):
     pair_plans: list[PairPlan]
 
 
+class BridgeKeyframeQAResult(BaseModel):
+    """Structured Gemini 4 Neon audit of a Nano Banana 3 origin-in-target bridge keyframe."""
+
+    passed: bool
+    origin_character_and_outfit_preserved: bool = True
+    target_environment_and_empty_spot_accurate: bool = True
+    facing_forward_natural_stride: bool = True
+    single_subject_no_duplicate: bool = True
+    issues: list[str] = Field(default_factory=list)
+    fix_instruction: str = ""
+
+
 class ClipQAResult(BaseModel):
     """Full-video QA assessment of a generated Omni 1.2 clip."""
 
@@ -207,8 +232,10 @@ class ClipQAResult(BaseModel):
     start_frame_matches: bool = True
     end_frame_matches: bool = True
     natural_action_and_path: bool = True
+    no_backward_or_oscillating_motion: bool = True
     camera_follows_subject: bool = True
     clean_morph_not_dissolve: bool = True
+    clean_phase_separation: bool = True
     subject_animated_correctly: bool = True
     world_remained_still: bool = True
     issues: list[str] = Field(default_factory=list)
@@ -247,16 +274,17 @@ class WorkflowMetadata(BaseModel):
     image_model: str
     video_model: str
     supports_multi_scene: bool = False
+    visible_in_ui: bool = True
     stages: list[str] = Field(default_factory=list)
 
 
 class GenerationConfig(BaseModel):
     """User-configurable generation options."""
 
-    workflow_id: WorkflowId = "direct_pair_transition"
+    workflow_id: WorkflowId = "frozen_world_walkthrough"
     subject_name: str = Field(default="", max_length=60)
     aspect_ratio: AspectRatio = "16:9"
-    clip_duration_sec: int = Field(default=5, ge=3, le=10)
+    clip_duration_sec: int = Field(default=6, ge=3, le=12)
     nano_banana_mode: NanoBananaMode = "auto"
     style_prompt: str = Field(default="", max_length=400)
     enable_visual_qa: bool = True
@@ -305,9 +333,13 @@ def estimate_pipeline_duration_sec(
     direct_sec = 10.0
 
     if is_frozen:
-        num_staging_kfs = 2 * num_pairs if config.include_world_dissolve_bridge else 0
-        prep_sec = (math.ceil(num_staging_kfs / parallel) * 28.0) if num_staging_kfs else 6.0
-        scenes_per_pair = 3 if config.include_world_dissolve_bridge else 1
+        num_bridge_kfs = num_pairs if config.include_world_dissolve_bridge else 0
+        prep_sec = (
+            math.ceil(num_bridge_kfs / parallel) * (36.0 if config.enable_visual_qa else 26.0)
+            if num_bridge_kfs
+            else 6.0
+        )
+        scenes_per_pair = 2 if config.include_world_dissolve_bridge else 1
     else:
         prep_sec = 10.0
         scenes_per_pair = 1

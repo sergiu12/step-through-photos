@@ -30,7 +30,7 @@ FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
 try:
     APP_VERSION = pkg_version("step-through-photos")
 except PackageNotFoundError:
-    APP_VERSION = "0.3.0"
+    APP_VERSION = "0.4.0"
 
 
 class UpdateProjectRequest(BaseModel):

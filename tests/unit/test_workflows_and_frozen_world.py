@@ -52,9 +52,13 @@ def _sample_photos(count: int = 4) -> list[PhotoItem]:
 
 
 def test_workflow_registry_lists_built_ins_and_supports_custom_registration():
-    ids = [w.id for w in list_workflows()]
-    assert "direct_pair_transition" in ids
-    assert "frozen_world_walkthrough" in ids
+    ui_ids = [w.id for w in list_workflows()]
+    assert "frozen_world_walkthrough" in ui_ids
+    assert "direct_pair_transition" not in ui_ids  # Dropped from UI
+
+    all_ids = [w.id for w in list_workflows(include_hidden=True)]
+    assert "direct_pair_transition" in all_ids  # Kept for backward compatibility
+    assert get_workflow("direct_pair_transition").metadata.id == "direct_pair_transition"
 
     with pytest.raises(ValueError, match="Unknown workflow_id"):
         get_workflow("nonexistent_workflow")
@@ -80,16 +84,17 @@ def test_workflow_registry_lists_built_ins_and_supports_custom_registration():
 def test_frozen_world_scene_graph_continuity_with_and_without_bridge():
     photos = _sample_photos(4)
 
-    # 3 scenes per transition: 3 * 3 = 9 scenes, 2 * 3 = 6 NB3 staging keyframes (exit_i, entry_{i+1})
+    # Two-phase decoupled forward flow: 2 scenes per transition -> 6 scenes, 3 bridge keyframes
     kfs, scenes = build_frozen_world_scene_graph(photos, include_bridge=True)
-    assert len(kfs) == 6
-    assert {k["role"] for k in kfs} == {"exit_staging", "entrance_staging"}
-    assert len(scenes) == 9
+    assert len(kfs) == 3
+    assert all(k["role"] == "origin_in_target_env" for k in kfs)
+    assert len(scenes) == 6
+    assert scenes[0]["scene_type"] == "env_evolution"
     assert scenes[0]["start_keyframe_id"] == "orig_0"
-    assert scenes[0]["end_keyframe_id"] == "exit_0"
-    assert scenes[1]["scene_type"] == "world_morph"
-    assert scenes[1]["start_keyframe_id"] == "exit_0"
-    assert scenes[1]["end_keyframe_id"] == "entry_1"
+    assert scenes[0]["end_keyframe_id"] == "bridge_0"
+    assert scenes[1]["scene_type"] == "subject_morph_arrival"
+    assert scenes[1]["start_keyframe_id"] == "bridge_0"
+    assert scenes[1]["end_keyframe_id"] == "orig_1"
     assert scenes[-1]["end_keyframe_id"] == "orig_3"
     # Every adjacent scene must share its exact boundary keyframe!
     for i in range(len(scenes) - 1):
@@ -111,7 +116,8 @@ def test_api_workflows_endpoint(tmp_path: Path):
     assert resp.status_code == 200
     data = resp.json()
     wf_ids = {w["id"] for w in data}
-    assert {"direct_pair_transition", "frozen_world_walkthrough"}.issubset(wf_ids)
+    assert "frozen_world_walkthrough" in wf_ids
+    assert "direct_pair_transition" not in wf_ids
 
     health = client.get("/api/health").json()
     assert health["models"]["nano_banana_3"] == "gemini-nano-banana-3"
@@ -196,71 +202,49 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     )
     fake_plan = StoryboardPlan(
         workflow_id="frozen_world_walkthrough",
-        story_summary="Daniel unfreezes at graduation, walks along the courtyard walkway into a 3D morph to the bistro, and sits in his chair.",
+        story_summary="Daniel strides forward as the courtyard evolves into the bistro, then morphs into his bistro shirt as he sits.",
         keyframe_specs=[
             KeyframeSpec(
-                keyframe_id="exit_0",
-                photo_id=p0.id,
-                role="exit_staging",
-                label="Photo 1 Exit Path",
-                edit_prompt="Daniel walks along the open stone walkway to the right; original spot empty; friends frozen.",
-            ),
-            KeyframeSpec(
-                keyframe_id="entry_1",
+                keyframe_id="bridge_0",
                 photo_id=p1.id,
-                role="entrance_staging",
-                label="Photo 2 Entry Path",
-                edit_prompt="Daniel enters along the open bistro aisle approaching his empty wooden chair; friends frozen.",
+                origin_photo_id=p0.id,
+                role="origin_in_target_env",
+                label="Photo 1 Subject → Photo 2 World",
+                edit_prompt="Daniel wearing his navy graduation suit strides forward down the open bistro aisle toward his empty chair; friends frozen.",
             ),
         ],
         pair_plans=[
             PairPlan(
                 pair_index=0,
-                scene_type="photo_exit",
-                title="Exit Photo 1",
+                scene_type="env_evolution",
+                title="Evolve World 1 → 2",
                 origin_photo_id=p0.id,
-                target_photo_id=p0.id,
+                target_photo_id=p1.id,
                 start_keyframe_id="orig_0",
-                end_keyframe_id="exit_0",
+                end_keyframe_id="bridge_0",
                 start_frame_label="Photo 1",
-                end_frame_label="Photo 1 Exit Path",
-                still_world_lock=True,
-                origin_motion="Daniel unfreezes and turns toward the open walkway.",
-                transition_action="Steadicam tracks Daniel walking naturally along the open courtyard path.",
-                target_arrival="Daniel strides along the exit walkway.",
-                video_prompt="Steadicam follows Daniel walking naturally along the open courtyard walkway while bystanders hold still.",
+                end_frame_label="World 2 (Origin Look)",
+                still_world_lock=False,
+                origin_motion="Daniel steps forward from the courtyard.",
+                transition_action="Steadicam tracks Daniel in his navy suit as the courtyard physically evolves into the warm bistro.",
+                target_arrival="Daniel strides forward inside the bistro.",
+                video_prompt="Steadicam follows Daniel striding forward in his navy suit as the 3D environment evolves into the bistro.",
             ),
             PairPlan(
                 pair_index=1,
-                scene_type="world_morph",
-                title="Morph 1 → 2",
-                origin_photo_id=p0.id,
-                target_photo_id=p1.id,
-                start_keyframe_id="exit_0",
-                end_keyframe_id="entry_1",
-                start_frame_label="Photo 1 Exit Path",
-                end_frame_label="Photo 2 Entry Path",
-                still_world_lock=False,
-                origin_motion="Steadicam glides alongside walking Daniel.",
-                transition_action="Courtyard physically morphs in 3D into the warm bistro as Daniel's navy suit morphs into his charcoal shirt.",
-                target_arrival="Daniel walks smoothly into the bistro aisle.",
-                video_prompt="Continuous Steadicam tracks Daniel as the 3D environment and his wardrobe morph smoothly into the warm bistro.",
-            ),
-            PairPlan(
-                pair_index=2,
-                scene_type="photo_entrance",
-                title="Enter Photo 2",
+                scene_type="subject_morph_arrival",
+                title="Morph & Arrive Photo 2",
                 origin_photo_id=p1.id,
                 target_photo_id=p1.id,
-                start_keyframe_id="entry_1",
+                start_keyframe_id="bridge_0",
                 end_keyframe_id="orig_1",
-                start_frame_label="Photo 2 Entry Path",
+                start_frame_label="World 2 (Origin Look)",
                 end_frame_label="Photo 2",
                 still_world_lock=True,
-                origin_motion="Daniel walks down the open bistro aisle.",
-                transition_action="Steadicam tracks Daniel arriving at his empty wooden chair and sitting down.",
+                origin_motion="Daniel continues forward along the open bistro aisle.",
+                transition_action="Steadicam tracks Daniel as his navy suit morphs into his charcoal shirt and he sits into his exact pose.",
                 target_arrival="Daniel settles into his exact Photo 2 pose.",
-                video_prompt="Steadicam tracks Daniel walking down the bistro aisle and sitting into his exact pose while friends hold still.",
+                video_prompt="Steadicam tracks Daniel striding forward in the frozen bistro as his outfit morphs into the charcoal shirt and he sits.",
             ),
         ],
     )
@@ -278,7 +262,7 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
             new=AsyncMock(return_value=fake_plan),
         ),
         patch(
-            "step_through_agent.workflows.frozen_world.generate_staging_keyframe_nb3",
+            "step_through_agent.workflows.frozen_world.generate_bridge_keyframe_nb3",
             new=AsyncMock(return_value=(sample_jpg, "gemini-nano-banana-3")),
         ),
         patch(
@@ -293,11 +277,10 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     assert result.completed_at is not None
     assert result.elapsed_sec is not None and result.elapsed_sec >= 0.0
     assert result.estimated_total_sec is not None and result.estimated_total_sec > 100.0
-    assert len(result.pairs) == 3
+    assert len(result.pairs) == 2
     assert [p.scene_type for p in result.pairs] == [
-        "photo_exit",
-        "world_morph",
-        "photo_entrance",
+        "env_evolution",
+        "subject_morph_arrival",
     ]
     assert all(p.nano_banana_model == "gemini-nano-banana-3" for p in result.pairs)
     assert result.final_video_key is not None
@@ -306,14 +289,14 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     probe = probe_video(final_mp4)
     assert probe.has_video and probe.has_audio
     assert probe.width == 1280 and probe.height == 720
-    # 3 clips (~1.2s each) + 2 deterministic camera flashes (~0.5s each on Photo 1 & Photo 2)
-    assert probe.duration_sec > 3.5
+    # 2 clips (~1.2s each) + 2 deterministic camera flashes (~0.42s each on Photo 1 & Photo 2)
+    assert probe.duration_sec > 2.9
 
-    # Simulate a server restart mid-run: mark status=generating_clips with clip 0 & 1 ready, clip 2 queued
+    # Simulate a server restart mid-run: mark status=generating_clips with clip 0 ready, clip 1 queued
     resumed_state = manager.get_project(project.id)
     resumed_state.status = "generating_clips"
-    resumed_state.pairs[2].status = "queued"
-    resumed_state.pairs[2].clip_storage_key = None
+    resumed_state.pairs[1].status = "queued"
+    resumed_state.pairs[1].clip_storage_key = None
     manager.save_project(resumed_state)
 
     # Fresh JobManager (empty in-memory _tasks) must detect stalled=True
@@ -321,7 +304,7 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     detected = restarted_manager.get_project(project.id)
     assert detected.stalled is True
 
-    # Resuming must skip subject analysis, story director, staging keyframes, AND already-ready clips 0 & 1
+    # Resuming must skip subject analysis, story director, bridge keyframe, AND already-ready clip 0
     analyze_mock = AsyncMock()
     director_mock = AsyncMock()
     nb3_mock = AsyncMock()
@@ -330,7 +313,7 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     with (
         patch("step_through_agent.workflows.common_stages.analyze_subject_with_gemini4", new=analyze_mock),
         patch("step_through_agent.workflows.frozen_world._direct_frozen_world_story", new=director_mock),
-        patch("step_through_agent.workflows.frozen_world.generate_staging_keyframe_nb3", new=nb3_mock),
+        patch("step_through_agent.workflows.frozen_world.generate_bridge_keyframe_nb3", new=nb3_mock),
         patch("step_through_agent.workflows.common_stages.generate_pair_clip_omni", new=omni_mock),
     ):
         resumed = await run_pipeline_for_project(detected, storage=storage)

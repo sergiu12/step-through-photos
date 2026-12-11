@@ -18,8 +18,13 @@ from google.genai import types
 from PIL import Image
 
 from step_through_agent.config import Settings, get_settings
-from step_through_agent.prompts import CLEAN_PLATE_QA_PROMPT
-from step_through_agent.schemas import AspectRatio, CleanPlateQAResult, SubjectPin
+from step_through_agent.prompts import BRIDGE_KEYFRAME_QA_PROMPT, CLEAN_PLATE_QA_PROMPT
+from step_through_agent.schemas import (
+    AspectRatio,
+    BridgeKeyframeQAResult,
+    CleanPlateQAResult,
+    SubjectPin,
+)
 from step_through_agent.tools.genai_client import create_genai_client, run_with_retry
 from step_through_agent.tools.image_prep import (
     _extract_image_bytes_from_interaction,
@@ -332,3 +337,194 @@ async def generate_staging_keyframe_nb3(
         buf = io.BytesIO()
         img.convert("RGB").save(buf, format="JPEG", quality=94)
         return buf.getvalue(), model_id
+
+
+async def _audit_bridge_keyframe_with_gemini4(
+    *,
+    origin_image_bytes: bytes,
+    target_image_bytes: bytes,
+    bridge_bytes: bytes,
+    settings: Settings,
+) -> BridgeKeyframeQAResult:
+    """Verify with Gemini 4 Neon that the bridge shows Origin S_i walking forward inside Target E_{i+1}."""
+    client = create_genai_client(settings)
+    parts: list[types.Part] = [
+        types.Part(
+            text=(
+                "Audit image 3 (Generated Bridge Keyframe) against image 1 (Origin photo P_i) "
+                "and image 2 (Target photo P_{i+1})."
+            )
+        ),
+        types.Part(text="1. ORIGIN photograph (P_i — subject's required origin outfit & look):"),
+        types.Part.from_bytes(data=origin_image_bytes, mime_type="image/jpeg"),
+        types.Part(text="2. TARGET photograph (P_{i+1} — required target environment & bystanders):"),
+        types.Part.from_bytes(data=target_image_bytes, mime_type="image/jpeg"),
+        types.Part(text="3. GENERATED BRIDGE KEYFRAME (bridge_i):"),
+        types.Part.from_bytes(data=bridge_bytes, mime_type="image/jpeg"),
+    ]
+
+    def _call() -> Any:
+        return client.models.generate_content(
+            model=settings.reasoning_model,
+            contents=parts,
+            config=types.GenerateContentConfig(
+                system_instruction=BRIDGE_KEYFRAME_QA_PROMPT,
+                response_mime_type="application/json",
+                response_schema=BridgeKeyframeQAResult,
+                temperature=0.1,
+            ),
+        )
+
+    resp = await run_with_retry(_call, attempts=2, label="gemini4_bridge_keyframe_qa")
+    return BridgeKeyframeQAResult.model_validate_json(resp.text)
+
+
+async def generate_bridge_keyframe_nb3(
+    *,
+    origin_image_bytes: bytes,
+    origin_pin: SubjectPin | None,
+    target_image_bytes: bytes,
+    target_pin: SubjectPin | None,
+    edit_prompt: str,
+    target_held_props: list[str] | None = None,
+    aspect_ratio: AspectRatio = "16:9",
+    image_size: str = "2K",
+    enable_qa: bool = True,
+    settings: Settings | None = None,
+) -> tuple[bytes, str]:
+    """Generate a Nano Banana 3 'Origin Subject in Target Environment' bridge keyframe + QA audit.
+
+    Places the exact ORIGIN subject (wearing P_i's exact clothing, hair, beard, and accessories)
+    striding naturally FORWARD along an open walkway inside the TARGET environment (P_{i+1}),
+    while reconstructing P_{i+1}'s destination seat/spot as cleanly empty and keeping every
+    bystander in P_{i+1} completely frozen. Includes max-6 safety retries and Gemini 4 Neon QA.
+    """
+    cfg = settings or get_settings()
+    model_id = cfg.nano_banana_3_model
+    client = create_genai_client(cfg)
+    props = target_held_props or []
+    props_clause = (
+        f"Reconstruct the vacated destination spot in the first photo cleanly with these target-photo "
+        f"items cleared ({', '.join(props)}). "
+        if props
+        else ""
+    )
+
+    target_b64 = base64.b64encode(target_image_bytes).decode("utf-8")
+    origin_b64 = base64.b64encode(origin_image_bytes).decode("utf-8")
+    target_ref_b64 = (
+        base64.b64encode(draw_pin_overlay(target_image_bytes, target_pin)).decode("utf-8")
+        if target_pin is not None
+        else None
+    )
+    origin_ref_b64 = (
+        base64.b64encode(draw_pin_overlay(origin_image_bytes, origin_pin)).decode("utf-8")
+        if origin_pin is not None
+        else None
+    )
+
+    image_parts: list[dict[str, str]] = [
+        {"type": "image", "data": target_b64, "mime_type": "image/jpeg"},
+        {"type": "image", "data": origin_b64, "mime_type": "image/jpeg"},
+    ]
+    if target_ref_b64:
+        image_parts.append({"type": "image", "data": target_ref_b64, "mime_type": "image/jpeg"})
+    if origin_ref_b64:
+        image_parts.append({"type": "image", "data": origin_ref_b64, "mime_type": "image/jpeg"})
+
+    async def _render(extra_fix: str = "") -> bytes:
+        text_prompt = (
+            "Create a photorealistic cinematic bridge photograph set inside the FIRST photograph's "
+            "exact environment, lighting, camera composition, and frozen bystanders, with the target "
+            "person's final seat or standing spot cleanly reconstructed as empty and unoccupied. "
+            "Place the exact person from the SECOND photograph — wearing the SECOND photograph's "
+            "exact clothing, hairstyle, facial hair, and accessories completely unchanged — striding "
+            "naturally FORWARD along an open walkable aisle or foreground path toward that empty "
+            "destination spot. "
+            "Any additional reference images contain magenta crosshairs solely to identify the subject "
+            "in each photo; render a clean, natural photograph completely free of any markers or overlays. "
+            f"{edit_prompt} {props_clause}"
+            + (f"IMPORTANT REFINEMENT: {extra_fix} " if extra_fix else "")
+            + "Depict exactly ONE instance of the target person, naturally lit to match the first "
+            "photograph's environment, facing forward in natural mid-stride toward their destination "
+            "while every other person from the first photograph remains completely frozen in their "
+            "exact original pose and wardrobe."
+        )
+
+        max_safety = max(0, cfg.max_safety_retries)
+        active_prompt = text_prompt
+        raw_out: bytes | None = None
+
+        for safety_attempt in range(max_safety + 1):
+            parts_for_attempt = [{"type": "text", "text": active_prompt}, *image_parts]
+
+            def _call(p: list[dict[str, str]] = parts_for_attempt) -> object:
+                return client.interactions.create(
+                    model=model_id,
+                    input=p,
+                    generation_config={"thinking_level": "high"},
+                    response_format={
+                        "type": "image",
+                        "aspect_ratio": aspect_ratio,
+                        "image_size": image_size,
+                    },
+                )
+
+            try:
+                interaction = await asyncio.to_thread(_call)
+            except Exception as exc:
+                if is_safety_filter_error(exc) and safety_attempt < max_safety:
+                    next_retry = safety_attempt + 1
+                    logger.warning(
+                        "Nano Banana 3 bridge hit safety filter (retry %d/%d); rephrasing neutrally.",
+                        next_retry,
+                        max_safety,
+                    )
+                    active_prompt = await rephrase_prompt_for_safety(
+                        active_prompt, retry_number=next_retry, settings=cfg
+                    )
+                    await asyncio.sleep(1.0)
+                    continue
+                if is_safety_filter_error(exc):
+                    raise
+                interaction = await run_with_retry(
+                    _call, attempts=2, label=f"nb3_bridge({model_id})"
+                )
+
+            raw_out = _extract_image_bytes_from_interaction(interaction)
+            if raw_out:
+                break
+            if safety_attempt < max_safety:
+                active_prompt = await rephrase_prompt_for_safety(
+                    active_prompt, retry_number=safety_attempt + 1, settings=cfg
+                )
+                await asyncio.sleep(1.0)
+
+        if not raw_out:
+            raise RuntimeError(f"Nano Banana 3 ({model_id}) returned no image bytes for bridge frame.")
+        with Image.open(io.BytesIO(raw_out)) as img:
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=94)
+            return buf.getvalue()
+
+    best_bytes = await _render()
+
+    if enable_qa:
+        try:
+            qa = await _audit_bridge_keyframe_with_gemini4(
+                origin_image_bytes=origin_image_bytes,
+                target_image_bytes=target_image_bytes,
+                bridge_bytes=best_bytes,
+                settings=cfg,
+            )
+            if not qa.passed and qa.fix_instruction:
+                logger.info(
+                    "Bridge keyframe QA flagged %s; regenerating with fix: %s",
+                    qa.issues,
+                    qa.fix_instruction,
+                )
+                best_bytes = await _render(extra_fix=qa.fix_instruction)
+        except Exception as exc:
+            logger.warning("Bridge keyframe QA check skipped due to error: %s", exc)
+
+    return best_bytes, model_id

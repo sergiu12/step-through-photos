@@ -41,8 +41,8 @@ class Settings:
     # Generation limits
     max_parallel_clips: int = int(os.getenv("MAX_PARALLEL_CLIPS", "4"))
     min_clip_duration_sec: int = 3
-    max_clip_duration_sec: int = 10
-    default_clip_duration_sec: int = 5
+    max_clip_duration_sec: int = 12
+    default_clip_duration_sec: int = 6
     max_qa_retries: int = int(os.getenv("MAX_QA_RETRIES", "2"))
     max_safety_retries: int = int(os.getenv("MAX_SAFETY_RETRIES", "6"))
     aspect_ratio_tolerance: float = 0.06

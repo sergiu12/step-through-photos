@@ -14,7 +14,6 @@ import {
   estimatePipelineDurationSec,
   formatDuration,
   GenerationConfig,
-  NanoBananaMode,
   PhotoItem,
   WorkflowMetadata,
 } from "../api/client";
@@ -41,7 +40,7 @@ export function SettingsPanel({
   const pinnedCount = photos.filter((p) => p.pin !== null).length;
   const pairCount = Math.max(0, photos.length - 1);
   const isFrozenWorld = config.workflow_id === "frozen_world_walkthrough";
-  const scenesPerPair = isFrozenWorld ? (config.include_world_dissolve_bridge ? 3 : 1) : 1;
+  const scenesPerPair = isFrozenWorld ? (config.include_world_dissolve_bridge ? 2 : 1) : 1;
   const sceneCount = pairCount * scenesPerPair;
   const ready = photos.length >= 2 && pinnedCount === photos.length && !isGenerating;
   const estimatedDuration = sceneCount * config.clip_duration_sec;
@@ -96,12 +95,12 @@ export function SettingsPanel({
         </div>
       </div>
 
-      {/* Frozen-world bridge toggle */}
+      {/* Two-Phase Decoupled Morph toggle */}
       {isFrozenWorld && (
         <label className="flex cursor-pointer items-center justify-between rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-3 py-2">
           <span className="flex items-center gap-2 text-[11px] text-indigo-200">
             <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-            3D Follow-Cam Morph Bridge (3 scenes/pair)
+            Two-Phase 3D Morph Bridge (2 scenes/pair)
           </span>
           <input
             type="checkbox"
@@ -162,8 +161,9 @@ export function SettingsPanel({
         </div>
         <input
           type="range"
-          min={3}
-          max={10}
+          data-testid="duration-slider"
+          min={4}
+          max={12}
           step={1}
           value={config.clip_duration_sec}
           onChange={(e) =>
@@ -172,36 +172,6 @@ export function SettingsPanel({
           className="mt-2 w-full accent-amber-500"
         />
       </div>
-
-      {/* Nano Banana Mode (only shown for Direct Pair workflow; Frozen World always uses NB 3) */}
-      {!isFrozenWorld && (
-        <div>
-          <label className="block text-xs font-medium text-zinc-300">
-            Nano Banana Framing Model
-          </label>
-          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-            {(
-              [
-                { id: "auto", label: "Auto (2.1 → Pro)" },
-                { id: "pro", label: "Always Pro" },
-              ] as { id: NanoBananaMode; label: string }[]
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onChangeConfig({ ...config, nano_banana_mode: opt.id })}
-                className={`rounded-lg border px-2.5 py-2 text-[11px] font-medium transition ${
-                  config.nano_banana_mode === opt.id
-                    ? "border-indigo-400 bg-indigo-500/15 text-indigo-200"
-                    : "border-white/10 bg-zinc-950 text-zinc-400 hover:border-white/20"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Creative Direction */}
       <div>

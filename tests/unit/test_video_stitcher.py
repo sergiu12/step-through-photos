@@ -81,7 +81,7 @@ def test_generate_camera_flash_clip_and_stitch_with_flashes(tmp_path: Path, qa_p
     assert flash_probe.has_audio is True
     assert flash_probe.width == 1280
     assert flash_probe.height == 720
-    assert 0.40 <= flash_probe.duration_sec <= 0.65
+    assert 0.35 <= flash_probe.duration_sec <= 0.55
 
     # Extract peak flash frame (frame index 1 -> ~0.042s) and settled real photo frame (~0.40s)
     peak_jpg = tmp_path / "peak.jpg"
@@ -108,7 +108,7 @@ def test_generate_camera_flash_clip_and_stitch_with_flashes(tmp_path: Path, qa_p
             "-i",
             str(flash_mp4),
             "-vf",
-            "select=eq(n\\,10)",
+            "select=eq(n\\,8)",
             "-frames:v",
             "1",
             str(settled_jpg),

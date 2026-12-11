@@ -21,21 +21,19 @@ TARGET_VIDEO_SIZE: dict[AspectRatio, tuple[int, int]] = {
     "9:16": (720, 1280),
 }
 
-# Deterministic 12-frame (0.50s @ 24fps) camera flash intensity envelope:
-# Rapid onset -> blinding peak white flash -> exponential decay -> crisp hold on exact real photo
+# Deterministic 10-frame (0.42s @ 24fps) photographic camera strobe flash envelope:
+# Crisp 3-frame strobe peak -> fast specular decay -> tack-sharp hold on the exact real photo
 CAMERA_FLASH_ENVELOPE: tuple[float, ...] = (
-    0.58,  # Frame 0: instant flash onset
-    0.95,  # Frame 1: blinding peak camera flash
-    0.80,  # Frame 2: high-energy bloom decay
-    0.54,  # Frame 3: mid decay
-    0.30,  # Frame 4: warm highlight afterglow
-    0.14,  # Frame 5: subtle bloom tail
-    0.05,  # Frame 6: final whisper of light
+    0.78,  # Frame 0: instant strobe trigger (synced with shutter click)
+    1.00,  # Frame 1: blinding peak photographic strobe flash
+    0.92,  # Frame 2: high-energy strobe sustain (unmistakable across every player)
+    0.65,  # Frame 3: rapid specular decay
+    0.38,  # Frame 4: warm optical bloom afterglow
+    0.16,  # Frame 5: subtle highlight tail
+    0.00,  # Frame 6: crisp real input photograph hold
     0.00,  # Frame 7: crisp real input photograph hold
     0.00,  # Frame 8: crisp real input photograph hold
     0.00,  # Frame 9: crisp real input photograph hold
-    0.00,  # Frame 10: crisp real input photograph hold
-    0.00,  # Frame 11: crisp real input photograph hold
 )
 
 
@@ -195,17 +193,18 @@ def generate_camera_flash_clip(
         if intensity <= 0.0:
             frame = base
         else:
-            # 1. Overexpose the photo highlights + add soft optical halation bloom
-            overexposed = ImageEnhance.Brightness(base).enhance(1.0 + intensity * 1.45)
-            overexposed = ImageEnhance.Contrast(overexposed).enhance(1.0 + intensity * 0.25)
-            bloomed = ImageChops.screen(
-                overexposed,
-                ImageEnhance.Brightness(bloom_base).enhance(intensity * 0.85),
+            # Photographic additive/screen strobe: pushes exposure & specular highlights
+            # organically without milky flat white lifting of deep shadows.
+            overexposed = ImageEnhance.Brightness(base).enhance(1.0 + intensity * 2.2)
+            overexposed = ImageEnhance.Contrast(overexposed).enhance(1.0 + intensity * 0.35)
+            bloom_strength = ImageEnhance.Brightness(bloom_base).enhance(intensity * 1.35)
+            strobed = ImageChops.screen(overexposed, bloom_strength)
+            # Radial speedlight hotspot bloom (strongest on the 3 peak strobe frames)
+            hotspot_alpha = radial_mask.point(
+                lambda p, k=intensity: min(255, int(p * (k**1.35) * 0.92))
             )
-            # 2. Composite radial speedlight flash hotspot over the bloomed frame
-            alpha_mask = radial_mask.point(lambda p, k=intensity: min(255, int(p * k)))
-            flash_tint = white_layer if intensity >= 0.75 else warm_white
-            frame = Image.composite(flash_tint, bloomed, alpha_mask)
+            flash_tint = white_layer if intensity >= 0.85 else warm_white
+            frame = Image.composite(flash_tint, strobed, hotspot_alpha)
 
         frame.save(frames_dir / f"frame_{frame_idx:03d}.png", format="PNG")
 
@@ -410,24 +409,23 @@ def stitch_clips(
         )
         return probe_video(output_path)
 
-    # Build filter_complex: frame-accurate video concat + smooth 100ms audio crossfade
+    # Build filter_complex with ZERO A/V drift:
+    # Apply tiny 15ms duration-preserving audio micro-fades on each segment, then concat
+    # video & audio together (`concat=n=K:v=1:a=1`) so shutter clicks stay locked to the exact flash frame!
     inputs: list[str] = []
-    v_inputs: list[str] = []
+    audio_prep_filters: list[str] = []
+    concat_pairs: list[str] = []
     for i, path in enumerate(segments):
         inputs.extend(["-i", str(path)])
-        v_inputs.append(f"[{i}:v:0]")
+        seg_dur = max(0.05, probe_video(path).duration_sec)
+        fade_out_start = max(0.0, seg_dur - 0.015)
+        audio_prep_filters.append(
+            f"[{i}:a:0]afade=t=in:st=0:d=0.015,afade=t=out:st={fade_out_start:.4f}:d=0.015[af{i}]"
+        )
+        concat_pairs.append(f"[{i}:v:0][af{i}]")
 
-    video_concat = f"{''.join(v_inputs)}concat=n={len(segments)}:v=1:a=0[outv]"
-
-    # Chain acrossfade across all audio streams so junctions never click or cut abruptly
-    audio_filters: list[str] = []
-    prev_a = "[0:a:0]"
-    for i in range(1, len(segments)):
-        out_label = "[outa]" if i == len(segments) - 1 else f"[a{i}]"
-        audio_filters.append(f"{prev_a}[{i}:a:0]acrossfade=d=0.10:c1=tri:c2=tri{out_label}")
-        prev_a = out_label
-
-    filter_complex = ";".join([video_concat, *audio_filters])
+    concat_filter = f"{''.join(concat_pairs)}concat=n={len(segments)}:v=1:a=1[outv][outa]"
+    filter_complex = ";".join([*audio_prep_filters, concat_filter])
     _run_cmd(
         [
             "ffmpeg",

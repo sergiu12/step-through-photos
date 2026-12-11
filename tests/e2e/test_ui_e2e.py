@@ -45,10 +45,10 @@ def test_ui_end_to_end_journey(qa_photos):
         )
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-        # 1. Open Studio UI, verify v0.3.0 badge, and start a clean project via the Projects switcher
+        # 1. Open Studio UI, verify v0.4.0 badge, and start a clean project via the Projects switcher
         page.goto(base_url, wait_until="networkidle")
         assert page.get_by_text("Step Through Photos").first.is_visible()
-        assert "v0.3.0" in page.get_by_test_id("app-version-badge").inner_text()
+        assert "v0.4.0" in page.get_by_test_id("app-version-badge").inner_text()
         page.get_by_test_id("projects-menu-btn").click()
         page.get_by_test_id("new-project-btn").click()
         page.wait_for_timeout(300)
@@ -70,10 +70,12 @@ def test_ui_end_to_end_journey(qa_photos):
         page.get_by_test_id("move-left-1").click()
         page.wait_for_timeout(300)
 
-        # 4. Select workflow, verify Camera Flash & Visual QA toggles, and fill subject name
+        # 4. Verify Direct Pair is dropped from UI, Continuous Walkthrough is active, duration > 5s allowed
         wf_btn = page.get_by_test_id(f"workflow-option-{workflow_id}")
         wf_btn.wait_for(state="visible", timeout=10000)
         wf_btn.click()
+        assert page.get_by_test_id("workflow-option-direct_pair_transition").count() == 0
+        assert int(page.get_by_test_id("duration-slider").get_attribute("max") or "0") >= 10
         assert page.get_by_test_id("visual-qa-toggle").is_checked()
         assert page.get_by_test_id("camera-flash-toggle").is_checked()
         page.get_by_test_id("subject-name-input").fill("Daniel")

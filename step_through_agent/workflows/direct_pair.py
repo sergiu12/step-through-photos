@@ -55,6 +55,7 @@ METADATA = WorkflowMetadata(
     image_model="gemini-nano-banana-2.1 / gemini-3-pro-image",
     video_model="gemini-omni-1.2-flash",
     supports_multi_scene=False,
+    visible_in_ui=False,
     stages=[
         "Subject Analyzer (Gemini 4 Neon)",
         "Transition Director (Gemini 4 Hydrogen)",

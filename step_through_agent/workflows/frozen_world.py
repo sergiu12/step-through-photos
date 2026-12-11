@@ -1,22 +1,20 @@
-"""Built-in Workflow 2: Frozen World · Subject Walkthrough (Nano Banana 3 + Omni 1.2).
+"""Built-in Workflow: Continuous Walkthrough · Two-Phase 3D Morph (Nano Banana 3 + Omni 1.2).
 
-Generalized to ANY sequence of photos (2..N) and ANY target person (any age, outfit,
-pose, solo or crowded group, indoor or outdoor):
-- `SubjectAnalyzerStage` extracts per-photo `pose_and_anchor`, `held_props`,
-  `occlusion_behind_subject`, `exit_path_description`, `entry_path_description`,
-  and `appearance_traits`.
-- `NanoBanana3KeyframeStage` generates continuous follow-cam staging keyframes
-  (`exit_i` and `entry_{i+1}`) where the target person is actively walking along
-  a real open architectural path (aisle, doorway, foreground walkway) while their
-  vacated spot is cleanly reconstructed and bystanders remain frozen.
-- Universal continuous follow-cam scene graph (subject stays on-camera across every
-  transition, eliminating empty cross-dissolves and pop-in spawns):
-    With bridge (default): P_0 -> exit_0 -> entry_1 -> P_1 -> exit_1 -> entry_2 -> P_2 ...
-      1. photo_exit     (orig_i -> exit_i)      : Steadicam tracks subject unfreezing & walking along real open exit path
-      2. world_morph    (exit_i -> entry_{i+1}) : Continuous follow-cam; 3D environment & wardrobe/hair/beard morph seamlessly
-      3. photo_entrance (entry_{i+1} -> orig_{i+1}): Steadicam follows subject from natural entry path into exact photo pose
-    Compact (no bridge): P_0 -> P_1 -> P_2 ...
-      1. world_morph    (orig_i -> orig_{i+1})  : Continuous follow-cam exit, 3D environment/appearance morph, and natural arrival
+v0.4.0 Decoupled Two-Phase Forward Flow (eliminates back-and-forth motion & cross-dissolves):
+For every consecutive photo pair (P_i -> P_{i+1}) across ANY N >= 2 photos:
+  - `NanoBanana3KeyframeStage` generates ONE audited bridge keyframe `bridge_i` (`origin_in_target_env`):
+      The EXACT ORIGIN subject S_i (wearing Photo i's unchanged clothing/hair/beard) striding
+      naturally FORWARD along Photo i+1's open walkway inside TARGET environment E_{i+1}, with
+      S_{i+1}'s final spot cleanly empty and bystanders frozen.
+  - Phase 1 (`env_evolution`: orig_i -> bridge_i):
+      S_i keeps their exact origin look and strides continuously FORWARD along a clear path while
+      a smooth Steadicam tracks them and the 3D environment physically evolves from E_i to E_{i+1}.
+  - Phase 2 (`subject_morph_arrival`: bridge_i -> orig_{i+1}):
+      Target environment E_{i+1} stays locked and frozen while S_i continues their unbroken
+      FORWARD stride into their destination spot, smoothly morphing their wardrobe, hair, beard,
+      hat, and props into S_{i+1}'s exact look and final Photo i+1 pose.
+  - `VideoStitcherStage` splices a crisp, zero-drift photographic camera strobe flash + shutter
+      click at every real input photograph (P_0, P_1, ..., P_{N-1}).
 """
 
 from __future__ import annotations
@@ -44,6 +42,7 @@ from step_through_agent.schemas import (
 )
 from step_through_agent.tools.genai_client import create_genai_client, run_with_retry
 from step_through_agent.tools.nano_banana_3 import (
+    generate_bridge_keyframe_nb3,
     generate_clean_plate_nb3,
     generate_staging_keyframe_nb3,
 )
@@ -59,25 +58,27 @@ WORKFLOW_ID = "frozen_world_walkthrough"
 
 METADATA = WorkflowMetadata(
     id=WORKFLOW_ID,
-    name="Frozen World · Subject Walkthrough",
-    tagline="Continuous follow-cam · 3D environment & character morphing · camera flash on real photos",
+    name="Continuous Walkthrough · Two-Phase 3D Morph",
+    tagline="Forward-only flow · Phase 1 environment evolution → Phase 2 character morph · camera flash on real photos",
     description=(
-        "Generalized for any photo sequence and any person: freezes every bystander and "
-        "background element like a living photograph while ONLY the pinned person moves. "
-        "Uses Nano Banana 3 staging keyframes along real open architectural paths so the "
-        "camera continuously follows the subject across 3D environment and wardrobe morphs "
-        "on Omni 1.2, verified by full-video Gemini 4 Neon QA and positive prompt rewriting, "
-        "with deterministic camera flashes at every real input photograph."
+        "Generalized for any photo sequence and any person: decouples Environment Evolution from "
+        "Character Look Evolution via audited Nano Banana 3 bridge keyframes (`origin_in_target_env`) "
+        "so the subject always flows strictly forward with zero back-and-forth motion. Phase 1 "
+        "evolves the 3D environment around the origin subject; Phase 2 morphs the subject's outfit, "
+        "hair, beard, and props into the target photo while bystanders remain frozen. Verified by "
+        "full-video Gemini 4 Neon QA with positive prompt rewriting and punctuated by a synced "
+        "photographic camera flash on every real input photograph."
     ),
     image_model="gemini-nano-banana-3",
     video_model="gemini-omni-1.2-flash",
     supports_multi_scene=True,
+    visible_in_ui=True,
     stages=[
         "Subject, Open-Path & Appearance Analyzer (Gemini 4 Neon)",
-        "Continuous Follow-Cam & Morph Director (Gemini 4 Hydrogen)",
-        "Parallel Exit/Entry Staging Keyframes (Nano Banana 3)",
-        "Parallel Omni 1.2 Video Render + Full-Video QA & Positive Rewriting",
-        "FFmpeg Stitch + Deterministic Camera Flash + Audio Crossfade",
+        "Two-Phase Forward-Flow Director (Gemini 4 Hydrogen)",
+        "Parallel Origin-in-Target Bridge Keyframes + QA (Nano Banana 3)",
+        "Parallel Omni 1.2 Render + Full-Video Anti-Reverse QA & Positive Rewriting",
+        "Zero-Drift FFmpeg Stitch + Photographic Camera Flash on Real Photos",
     ],
 )
 
@@ -87,16 +88,20 @@ def build_frozen_world_scene_graph(
     *,
     include_bridge: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Build continuous follow-cam staging-keyframe & multi-scene graph for ANY N >= 2 photos.
+    """Build Two-Phase Decoupled Forward-Flow graph for ANY N >= 2 photos.
 
     Returns (required_keyframes, scene_skeletons) with exact boundary continuity:
-      - With bridge: 2*(N-1) staging keyframes (`exit_0..exit_{N-2}` and `entry_1..entry_{N-1}`),
-        3*(N-1) scenes (`orig_i -> exit_i -> entry_{i+1} -> orig_{i+1}`).
-      - Compact: 0 extra keyframes, (N-1) continuous `world_morph` scenes (`orig_i -> orig_{i+1}`).
+      - Two-Phase (default, `include_bridge=True`):
+          (N-1) bridge keyframes (`bridge_0 .. bridge_{N-2}`, role=`origin_in_target_env`),
+          2*(N-1) scenes:
+            1. `env_evolution`         (`orig_i -> bridge_i`, still_world_lock=False)
+            2. `subject_morph_arrival` (`bridge_i -> orig_{i+1}`, still_world_lock=True)
+      - Compact (`include_bridge=False`):
+          0 extra keyframes, (N-1) continuous `world_morph` scenes (`orig_i -> orig_{i+1}`).
     """
     n = len(ordered_photos)
     if n < 2:
-        raise ValueError("Frozen World workflow requires at least 2 photos.")
+        raise ValueError("Continuous Walkthrough workflow requires at least 2 photos.")
 
     required_keyframes: list[dict[str, Any]] = []
     scenes: list[dict[str, Any]] = []
@@ -107,73 +112,47 @@ def build_frozen_world_scene_graph(
         target = ordered_photos[i + 1]
 
         if include_bridge:
-            exit_kf_id = f"exit_{i}"
-            entry_kf_id = f"entry_{i + 1}"
+            bridge_kf_id = f"bridge_{i}"
 
             required_keyframes.append(
                 {
-                    "keyframe_id": exit_kf_id,
-                    "photo_id": origin.id,
-                    "photo_index": i,
-                    "role": "exit_staging",
-                    "label": f"Photo {i + 1} Exit Path",
-                }
-            )
-            required_keyframes.append(
-                {
-                    "keyframe_id": entry_kf_id,
+                    "keyframe_id": bridge_kf_id,
                     "photo_id": target.id,
-                    "photo_index": i + 1,
-                    "role": "entrance_staging",
-                    "label": f"Photo {i + 2} Entry Path",
-                }
-            )
-
-            # Scene A: Natural exit along open path in Photo i with Steadicam follow-cam
-            scenes.append(
-                {
-                    "pair_index": scene_idx,
-                    "scene_type": "photo_exit",
-                    "title": f"Exit Photo {i + 1}",
                     "origin_photo_id": origin.id,
-                    "target_photo_id": origin.id,
-                    "start_keyframe_id": f"orig_{i}",
-                    "end_keyframe_id": exit_kf_id,
-                    "start_frame_label": f"Photo {i + 1}",
-                    "end_frame_label": f"Photo {i + 1} Exit Path",
-                    "still_world_lock": True,
+                    "photo_index": i + 1,
+                    "role": "origin_in_target_env",
+                    "label": f"Photo {i + 1} Subject → Photo {i + 2} World",
                 }
             )
-            scene_idx += 1
 
-            # Scene B: Continuous follow-cam 3D environment & character morph (exit_i -> entry_{i+1})
+            # Phase 1: Origin subject moves forward while 3D environment evolves from Photo i -> Photo i+1
             scenes.append(
                 {
                     "pair_index": scene_idx,
-                    "scene_type": "world_morph",
-                    "title": f"Morph {i + 1} → {i + 2}",
+                    "scene_type": "env_evolution",
+                    "title": f"Evolve World {i + 1} → {i + 2}",
                     "origin_photo_id": origin.id,
                     "target_photo_id": target.id,
-                    "start_keyframe_id": exit_kf_id,
-                    "end_keyframe_id": entry_kf_id,
-                    "start_frame_label": f"Photo {i + 1} Exit Path",
-                    "end_frame_label": f"Photo {i + 2} Entry Path",
+                    "start_keyframe_id": f"orig_{i}",
+                    "end_keyframe_id": bridge_kf_id,
+                    "start_frame_label": f"Photo {i + 1}",
+                    "end_frame_label": f"World {i + 2} (Origin Look)",
                     "still_world_lock": False,
                 }
             )
             scene_idx += 1
 
-            # Scene C: Natural Steadicam entrance along open path into exact Original Photo i+1 pose
+            # Phase 2: Subject continues forward inside frozen Photo i+1 world, morphing into Photo i+1 look & pose
             scenes.append(
                 {
                     "pair_index": scene_idx,
-                    "scene_type": "photo_entrance",
-                    "title": f"Enter Photo {i + 2}",
+                    "scene_type": "subject_morph_arrival",
+                    "title": f"Morph & Arrive Photo {i + 2}",
                     "origin_photo_id": target.id,
                     "target_photo_id": target.id,
-                    "start_keyframe_id": entry_kf_id,
+                    "start_keyframe_id": bridge_kf_id,
                     "end_keyframe_id": f"orig_{i + 1}",
-                    "start_frame_label": f"Photo {i + 2} Entry Path",
+                    "start_frame_label": f"World {i + 2} (Origin Look)",
                     "end_frame_label": f"Photo {i + 2}",
                     "still_world_lock": True,
                 }
@@ -246,52 +225,41 @@ async def _direct_frozen_world_story(
     final_kfs: list[KeyframeSpec] = []
     for rk in req_keyframes:
         existing_kf = kf_by_id.get(rk["keyframe_id"])
-        analysis = analysis_by_id.get(rk["photo_id"])
+        target_analysis = analysis_by_id.get(rk["photo_id"])
+        origin_analysis = analysis_by_id.get(rk.get("origin_photo_id") or "")
         role = rk["role"]
         if existing_kf:
             existing_kf.photo_id = rk["photo_id"]
+            existing_kf.origin_photo_id = rk.get("origin_photo_id")
             existing_kf.role = role
             existing_kf.label = rk["label"]
             final_kfs.append(existing_kf)
         else:
             behind = (
-                analysis.occlusion_behind_subject
-                if analysis and analysis.occlusion_behind_subject
-                else "the empty seat, floor, and background behind their original position"
+                target_analysis.occlusion_behind_subject
+                if target_analysis and target_analysis.occlusion_behind_subject
+                else "the empty seat, floor, and background at their destination spot"
             )
-            if role == "exit_staging":
-                exit_path = (
-                    analysis.exit_path_description
-                    if analysis and analysis.exit_path_description
-                    else f"the clear open walkway toward the {analysis.natural_exit_direction if analysis else 'right'} side"
-                )
-                default_edit = (
-                    f"Show {subject} having risen from their original position and walking naturally "
-                    f"in mid-stride along {exit_path}, framed clearly by a following camera. "
-                    f"Reconstruct {behind} as cleanly empty while every other person remains frozen "
-                    "in their exact original pose."
-                )
-            elif role == "entrance_staging":
-                entry_path = (
-                    analysis.entry_path_description
-                    if analysis and analysis.entry_path_description
-                    else f"the open foreground walkway from the {analysis.natural_entry_direction if analysis else 'left'} side"
-                )
-                default_edit = (
-                    f"Show {subject} walking naturally into the scene along {entry_path}, heading "
-                    f"toward their unoccupied destination spot. Reconstruct {behind} as cleanly "
-                    "empty and ready for their arrival while every other person remains frozen in "
-                    "their exact original pose."
-                )
-            else:
-                default_edit = (
-                    f"Remove ONLY {subject} and any items they are holding; reconstruct "
-                    f"{behind} while keeping every other person completely frozen and identical."
-                )
+            entry_path = (
+                target_analysis.entry_path_description
+                if target_analysis and target_analysis.entry_path_description
+                else "the open foreground walkway leading toward their destination spot"
+            )
+            origin_look = (
+                origin_analysis.appearance_traits
+                if origin_analysis and origin_analysis.appearance_traits
+                else "their exact clothing, hair, and appearance from the origin photograph"
+            )
+            default_edit = (
+                f"Place {subject} wearing {origin_look} striding naturally forward along {entry_path} "
+                f"inside the target environment. Reconstruct {behind} cleanly as empty and ready for "
+                "their arrival while every bystander holds their exact frozen pose."
+            )
             final_kfs.append(
                 KeyframeSpec(
                     keyframe_id=rk["keyframe_id"],
                     photo_id=rk["photo_id"],
+                    origin_photo_id=rk.get("origin_photo_id"),
                     role=role,
                     label=rk["label"],
                     edit_prompt=default_edit,
@@ -299,11 +267,15 @@ async def _direct_frozen_world_story(
             )
     plan.keyframe_specs = final_kfs
 
-    # Affirmative Omni 1.2 Steadicam + Frozen Tableau guardrail (strictly positive language)
+    # Affirmative Omni 1.2 forward Steadicam & frozen-tableau guardrails (strictly positive language)
     affirmative_still_guard = (
-        "A smooth Steadicam tracking camera follows the single moving subject continuously while "
-        "every bystander and surrounding background element holds completely still like a living "
-        "photographic tableau."
+        "A smooth Steadicam tracking camera glides continuously forward with the single moving "
+        "subject while every bystander and surrounding object holds a crisp, motionless "
+        "living-photograph tableau pose."
+    )
+    affirmative_forward_guard = (
+        "The subject moves continuously forward in one unbroken stride as a smooth Steadicam "
+        "tracking shot follows them seamlessly."
     )
 
     plan_by_idx = {p.pair_index: p for p in plan.pair_plans}
@@ -323,6 +295,8 @@ async def _direct_frozen_world_story(
             ex.title = ex.title or sk["title"]
             if sk["still_world_lock"] and "tableau" not in ex.video_prompt.lower():
                 ex.video_prompt = f"{ex.video_prompt} {affirmative_still_guard}"
+            elif not sk["still_world_lock"] and "steadicam" not in ex.video_prompt.lower():
+                ex.video_prompt = f"{ex.video_prompt} {affirmative_forward_guard}"
             final_scenes.append(ex)
         else:
             origin_analysis = analysis_by_id.get(sk["origin_photo_id"])
@@ -330,32 +304,36 @@ async def _direct_frozen_world_story(
             exit_path = (
                 origin_analysis.exit_path_description
                 if origin_analysis and origin_analysis.exit_path_description
-                else "the open walkway toward the exit"
+                else "the open walkway forward"
             )
             entry_path = (
                 target_analysis.entry_path_description
                 if target_analysis and target_analysis.entry_path_description
-                else "the open foreground walkway into the room"
+                else "the open foreground walkway toward their destination spot"
             )
-            if sk["scene_type"] == "photo_exit":
+            if sk["scene_type"] == "env_evolution":
                 vp = (
-                    f"{subject} smoothly comes to life from their exact pose in the opening photograph, "
-                    f"rises gracefully, and walks at an unhurried natural pace along {exit_path}. "
-                    f"{affirmative_still_guard} Soft footsteps and gentle room ambience."
+                    f"{subject} smoothly comes to life from their opening pose, turns naturally "
+                    f"into {exit_path}, and strides continuously forward wearing their exact "
+                    "origin outfit throughout the entire shot. A smooth Steadicam tracking shot "
+                    "glides steadily with them as the surrounding 3D architecture, floors, lighting, "
+                    "and atmosphere physically evolve and reshape around them into the destination "
+                    "environment. Natural footsteps and smoothly transitioning ambient soundscape."
                 )
-            elif sk["scene_type"] == "photo_entrance":
+            elif sk["scene_type"] == "subject_morph_arrival":
                 vp = (
-                    f"{subject} continues walking smoothly along {entry_path}, stepping naturally "
-                    "to their destination spot and settling effortlessly into their exact pose in "
-                    f"the final photograph. {affirmative_still_guard} Soft footsteps and warm room tone."
+                    f"{subject} carries their unbroken forward stride along {entry_path} inside "
+                    "the established destination environment, gliding naturally to their open spot "
+                    "as their clothing, hair, facial hair, and held items smoothly morph in 3D "
+                    f"into their exact destination look and final pose. {affirmative_still_guard} "
+                    "Soft footsteps and warm, steady room ambience."
                 )
             else:
                 vp = (
-                    f"{subject} strides forward with calm, natural momentum as a continuous Steadicam "
-                    "tracking shot glides smoothly alongside them. In real-time 3D space around the "
-                    "walking subject, the architecture, surfaces, lighting, and atmosphere physically "
-                    "morph into the new setting while the subject's wardrobe and appearance transform "
-                    "seamlessly into their destination look. Smoothly transitioning footsteps and ambient soundscape."
+                    f"{subject} strides continuously forward with calm momentum as a smooth "
+                    "Steadicam tracking shot follows them. In real-time 3D space around the "
+                    "walking subject, the environment and their wardrobe morph seamlessly into "
+                    "the destination photograph. Smooth footsteps and natural ambient sound."
                 )
             final_scenes.append(
                 PairPlan(
@@ -369,9 +347,9 @@ async def _direct_frozen_world_story(
                     start_frame_label=sk["start_frame_label"],
                     end_frame_label=sk["end_frame_label"],
                     still_world_lock=sk["still_world_lock"],
-                    origin_motion=f"{subject} moves naturally along the open path.",
+                    origin_motion=f"{subject} moves continuously forward along the open path.",
                     transition_action=vp,
-                    target_arrival="Settles smoothly into the exact final frame.",
+                    target_arrival="Arrives smoothly in the exact final frame.",
                     video_prompt=vp,
                 )
             )
@@ -380,12 +358,11 @@ async def _direct_frozen_world_story(
 
 
 class FrozenWorldStoryDirectorStage(BaseAgent):
-    """ADK Stage: Plan continuous follow-cam & 3D morph storyboard with Gemini 4 Hydrogen."""
+    """ADK Stage: Plan two-phase forward-flow storyboard with Gemini 4 Hydrogen."""
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         storage, callback, settings = get_runtime(ctx)
         project = load_project(ctx, storage)
-        # Resume optimization: reuse existing storyboard & ready clips if workflow & photos match
         expected_kfs, expected_scenes = build_frozen_world_scene_graph(
             sorted(project.photos, key=lambda p: p.order_index),
             include_bridge=project.config.include_world_dissolve_bridge,
@@ -399,7 +376,7 @@ class FrozenWorldStoryDirectorStage(BaseAgent):
         ):
             ready_cnt = sum(1 for p in project.pairs if p.status == "ready")
             msg = (
-                f"Resuming saved frozen-world storyboard "
+                f"Resuming saved two-phase walkthrough storyboard "
                 f"({ready_cnt}/{len(project.pairs)} scenes already rendered)."
             )
             await save_and_notify(ctx, project, storage, callback, msg)
@@ -412,7 +389,7 @@ class FrozenWorldStoryDirectorStage(BaseAgent):
             project,
             storage,
             callback,
-            f"Directing continuous follow-cam & 3D morph storyboard with {settings.director_model}...",
+            f"Directing two-phase forward-flow storyboard with {settings.director_model}...",
         )
         plan = await _direct_frozen_world_story(project, settings)
         prev_pairs_by_idx = {p.pair_index: p for p in project.pairs}
@@ -445,7 +422,7 @@ class FrozenWorldStoryDirectorStage(BaseAgent):
                 )
         project.pairs = rebuilt_pairs
         msg = (
-            f"Frozen-world storyboard ready: {len(plan.keyframe_specs)} Nano Banana 3 staging "
+            f"Two-phase storyboard ready: {len(plan.keyframe_specs)} Nano Banana 3 bridge "
             f"keyframes & {len(plan.pair_plans)} parallel scenes planned."
         )
         await save_and_notify(ctx, project, storage, callback, msg)
@@ -453,7 +430,7 @@ class FrozenWorldStoryDirectorStage(BaseAgent):
 
 
 class NanoBanana3KeyframeStage(BaseAgent):
-    """ADK Stage: Generate exit/entrance staging keyframes (or clean plates) in parallel with Nano Banana 3."""
+    """ADK Stage: Generate audited origin-in-target bridge keyframes in parallel on Nano Banana 3."""
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         storage, callback, settings = get_runtime(ctx)
@@ -465,7 +442,7 @@ class NanoBanana3KeyframeStage(BaseAgent):
             project,
             storage,
             callback,
-            f"Generating {len(project.storyboard.keyframe_specs)} staging keyframes in parallel on {settings.nano_banana_3_model}...",
+            f"Generating {len(project.storyboard.keyframe_specs)} audited bridge keyframes in parallel on {settings.nano_banana_3_model}...",
         )
 
         ordered = sorted(project.photos, key=lambda p: p.order_index)
@@ -481,7 +458,7 @@ class NanoBanana3KeyframeStage(BaseAgent):
         sem = asyncio.Semaphore(settings.max_parallel_clips)
 
         async def _render_kf(kf: KeyframeSpec) -> None:
-            photo = photo_by_id[kf.photo_id]
+            target_photo = photo_by_id[kf.photo_id]
             out_key = f"projects/{project.id}/keyframes/{kf.keyframe_id}.jpg"
             # Resume optimization: reuse already-generated keyframe if present in storage
             if storage.exists(out_key):
@@ -489,27 +466,42 @@ class NanoBanana3KeyframeStage(BaseAgent):
                 kf.model_used = kf.model_used or settings.nano_banana_3_model
                 keyframe_storage[kf.keyframe_id] = out_key
                 if kf.role == "clean_plate":
-                    photo.clean_plate_storage_key = out_key
+                    target_photo.clean_plate_storage_key = out_key
                 return
 
-            analysis = analysis_by_id.get(kf.photo_id)
-            orig_bytes = storage.read_bytes(photo.storage_key)
+            target_analysis = analysis_by_id.get(kf.photo_id)
+            target_bytes = storage.read_bytes(target_photo.storage_key)
+
             async with sem:
-                if kf.role in ("exit_staging", "entrance_staging"):
-                    out_bytes, model_used = await generate_staging_keyframe_nb3(
-                        original_image_bytes=orig_bytes,
-                        pin=photo.pin,
+                if kf.role == "origin_in_target_env" and kf.origin_photo_id:
+                    origin_photo = photo_by_id[kf.origin_photo_id]
+                    origin_bytes = storage.read_bytes(origin_photo.storage_key)
+                    out_bytes, model_used = await generate_bridge_keyframe_nb3(
+                        origin_image_bytes=origin_bytes,
+                        origin_pin=origin_photo.pin,
+                        target_image_bytes=target_bytes,
+                        target_pin=target_photo.pin,
                         edit_prompt=kf.edit_prompt,
-                        held_props=analysis.held_props if analysis else [],
+                        target_held_props=target_analysis.held_props if target_analysis else [],
+                        aspect_ratio=project.config.aspect_ratio,
+                        enable_qa=project.config.enable_visual_qa,
+                        settings=settings,
+                    )
+                elif kf.role in ("exit_staging", "entrance_staging"):
+                    out_bytes, model_used = await generate_staging_keyframe_nb3(
+                        original_image_bytes=target_bytes,
+                        pin=target_photo.pin,
+                        edit_prompt=kf.edit_prompt,
+                        held_props=target_analysis.held_props if target_analysis else [],
                         aspect_ratio=project.config.aspect_ratio,
                         settings=settings,
                     )
                 else:
                     out_bytes, model_used = await generate_clean_plate_nb3(
-                        original_image_bytes=orig_bytes,
-                        pin=photo.pin,
+                        original_image_bytes=target_bytes,
+                        pin=target_photo.pin,
                         edit_prompt=kf.edit_prompt,
-                        held_props=analysis.held_props if analysis else [],
+                        held_props=target_analysis.held_props if target_analysis else [],
                         aspect_ratio=project.config.aspect_ratio,
                         enable_qa=project.config.enable_visual_qa,
                         settings=settings,
@@ -519,7 +511,7 @@ class NanoBanana3KeyframeStage(BaseAgent):
             kf.model_used = model_used
             keyframe_storage[kf.keyframe_id] = out_key
             if kf.role == "clean_plate":
-                photo.clean_plate_storage_key = out_key
+                target_photo.clean_plate_storage_key = out_key
 
         await asyncio.gather(*(_render_kf(kf) for kf in project.storyboard.keyframe_specs))
 
@@ -532,7 +524,7 @@ class NanoBanana3KeyframeStage(BaseAgent):
                 pair.end_frame_key = keyframe_storage[plan.end_keyframe_id]
             pair.nano_banana_model = settings.nano_banana_3_model
 
-        msg = f"All {len(project.storyboard.keyframe_specs)} Nano Banana 3 staging keyframes ready."
+        msg = f"All {len(project.storyboard.keyframe_specs)} Nano Banana 3 bridge keyframes audited & ready."
         await save_and_notify(ctx, project, storage, callback, msg)
         yield text_event(self.name, msg)
 
