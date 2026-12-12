@@ -1,4 +1,4 @@
-"""FFmpeg/FFprobe utilities for frame extraction, deterministic camera flash, and seamless stitching."""
+"""FFmpeg/FFprobe utilities for frame extraction, 0.33s strobe camera flash, and zero-drift stitching."""
 
 from __future__ import annotations
 
@@ -21,19 +21,17 @@ TARGET_VIDEO_SIZE: dict[AspectRatio, tuple[int, int]] = {
     "9:16": (720, 1280),
 }
 
-# Deterministic 10-frame (0.42s @ 24fps) photographic camera strobe flash envelope:
-# Crisp 3-frame strobe peak -> fast specular decay -> tack-sharp hold on the exact real photo
+# Deterministic 8-frame (0.33s @ 24fps) photographic 35mm camera strobe flash envelope:
+# Snappy 1-frame specular peak -> warm lens-halation decay -> tack-sharp hold on exact real photo
 CAMERA_FLASH_ENVELOPE: tuple[float, ...] = (
-    0.78,  # Frame 0: instant strobe trigger (synced with shutter click)
-    1.00,  # Frame 1: blinding peak photographic strobe flash
-    0.92,  # Frame 2: high-energy strobe sustain (unmistakable across every player)
-    0.65,  # Frame 3: rapid specular decay
-    0.38,  # Frame 4: warm optical bloom afterglow
-    0.16,  # Frame 5: subtle highlight tail
+    0.55,  # Frame 0: crisp strobe trigger (synced with shutter click)
+    0.96,  # Frame 1: sharp peak photographic strobe flash
+    0.58,  # Frame 2: rapid warm specular decay
+    0.28,  # Frame 3: lens-halation afterglow
+    0.10,  # Frame 4: subtle highlight tail
+    0.00,  # Frame 5: crisp real input photograph hold
     0.00,  # Frame 6: crisp real input photograph hold
     0.00,  # Frame 7: crisp real input photograph hold
-    0.00,  # Frame 8: crisp real input photograph hold
-    0.00,  # Frame 9: crisp real input photograph hold
 )
 
 
@@ -150,8 +148,7 @@ def _build_radial_flash_mask(width: int, height: int) -> Image.Image:
         dy = y - cy
         for x in range(small_w):
             dist = math.hypot(x - cx, dy) / max_r
-            # Bright center (1.0) fading smoothly to warm ambient edge (0.68)
-            val = max(0.68, min(1.0, 1.0 - 0.32 * (dist**1.6)))
+            val = max(0.55, min(1.0, 1.0 - 0.45 * (dist**1.5)))
             pixels[idx] = int(val * 255)
             idx += 1
     mask = Image.frombytes("L", (small_w, small_h), bytes(pixels))
@@ -165,12 +162,7 @@ def generate_camera_flash_clip(
     aspect_ratio: AspectRatio = "16:9",
     fps: int = 24,
 ) -> Path:
-    """Deterministically render a realistic 0.50s camera-flash + shutter-click MP4 from a real photo.
-
-    Uses Pillow to composite a radial speedlight white flash bloom & highlight overexposure
-    envelope over the exact real input photograph, followed by a brief crisp hold on the
-    unaltered real photograph, paired with a synthesized FFmpeg mechanical shutter-click sound.
-    """
+    """Deterministically render a crisp 0.33s photographic strobe flash + shutter click + warm room tone."""
     width, height = TARGET_VIDEO_SIZE[aspect_ratio]
     frames_dir = output_path.parent / f"_flash_frames_{output_path.stem}"
     frames_dir.mkdir(parents=True, exist_ok=True)
@@ -183,25 +175,22 @@ def generate_camera_flash_clip(
             color=(0, 0, 0),
         )
 
-    # Precompute bloom layer (blurred bright highlights) and pure-white speedlight layer
     white_layer = Image.new("RGB", (width, height), (255, 255, 255))
-    warm_white = Image.new("RGB", (width, height), (255, 252, 245))
+    warm_white = Image.new("RGB", (width, height), (255, 249, 238))
     radial_mask = _build_radial_flash_mask(width, height)
-    bloom_base = base.filter(ImageFilter.GaussianBlur(radius=max(6, width // 64)))
+    bloom_base = base.filter(ImageFilter.GaussianBlur(radius=max(8, width // 56)))
 
     for frame_idx, intensity in enumerate(CAMERA_FLASH_ENVELOPE):
         if intensity <= 0.0:
             frame = base
         else:
-            # Photographic additive/screen strobe: pushes exposure & specular highlights
-            # organically without milky flat white lifting of deep shadows.
-            overexposed = ImageEnhance.Brightness(base).enhance(1.0 + intensity * 2.2)
-            overexposed = ImageEnhance.Contrast(overexposed).enhance(1.0 + intensity * 0.35)
-            bloom_strength = ImageEnhance.Brightness(bloom_base).enhance(intensity * 1.35)
+            # Photographic additive/screen strobe with warm lens halation
+            overexposed = ImageEnhance.Brightness(base).enhance(1.0 + intensity * 2.15)
+            overexposed = ImageEnhance.Contrast(overexposed).enhance(1.0 + intensity * 0.30)
+            bloom_strength = ImageEnhance.Brightness(bloom_base).enhance(intensity * 1.30)
             strobed = ImageChops.screen(overexposed, bloom_strength)
-            # Radial speedlight hotspot bloom (strongest on the 3 peak strobe frames)
             hotspot_alpha = radial_mask.point(
-                lambda p, k=intensity: min(255, int(p * (k**1.35) * 0.92))
+                lambda p, k=intensity: min(255, int(p * (k**1.4) * 0.90))
             )
             flash_tint = white_layer if intensity >= 0.85 else warm_white
             frame = Image.composite(flash_tint, strobed, hotspot_alpha)
@@ -209,14 +198,18 @@ def generate_camera_flash_clip(
         frame.save(frames_dir / f"frame_{frame_idx:03d}.png", format="PNG")
 
     duration_sec = len(CAMERA_FLASH_ENVELOPE) / fps
-    # Synthesize a crisp mechanical camera shutter click (two-curtain transient at 0.015s & 0.065s)
-    # using pure FFmpeg lavfi audio filters — zero external asset files required.
-    shutter_audio_expr = (
-        f"anoisesrc=d={duration_sec:.3f}:c=white:r=48000:a=0.7,"
-        "highpass=f=1400,lowpass=f=9000,"
-        "volume='if(between(t,0.010,0.026), 1.0*exp(-180*(t-0.010)), "
-        "if(between(t,0.062,0.076), 0.55*exp(-220*(t-0.062)), 0))':eval=frame,"
+    # Synthesize crisp mechanical shutter click mixed over a subtle warm room-tone floor
+    # (eliminates dead-air silence before/during flashes while keeping exact duration).
+    shutter_expr = (
+        f"anoisesrc=d={duration_sec:.3f}:c=white:r=48000:a=0.65,"
+        "highpass=f=1500,lowpass=f=8800,"
+        "volume='if(between(t,0.008,0.022), 1.0*exp(-190*(t-0.008)), "
+        "if(between(t,0.056,0.068), 0.50*exp(-230*(t-0.056)), 0))':eval=frame,"
         "aformat=channel_layouts=stereo"
+    )
+    room_tone_expr = (
+        f"anoisesrc=d={duration_sec:.3f}:c=pink:r=48000:a=0.015,"
+        "lowpass=f=700,aformat=channel_layouts=stereo"
     )
 
     _run_cmd(
@@ -230,11 +223,17 @@ def generate_camera_flash_clip(
             "-f",
             "lavfi",
             "-i",
-            shutter_audio_expr,
+            shutter_expr,
+            "-f",
+            "lavfi",
+            "-i",
+            room_tone_expr,
+            "-filter_complex",
+            "[1:a:0][2:a:0]amix=inputs=2:duration=first:normalize=0[flasha]",
             "-map",
             "0:v:0",
             "-map",
-            "1:a:0",
+            "[flasha]",
             "-c:v",
             "libx264",
             "-preset",
@@ -266,23 +265,30 @@ def _normalize_single_clip(
     height: int,
     fps: int = 24,
     trim_start_frames: int = 0,
+    trim_end_frames: int = 0,
 ) -> None:
-    """Normalize a clip to uniform H.264/AAC, 24fps, yuv420p, with optional boundary frame trim."""
+    """Normalize a clip to uniform H.264/AAC, 24fps, yuv420p, with optional velocity-matched trim."""
     info = probe_video(src)
     vf = (
         f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,"
         f"fps={fps},format=yuv420p"
     )
+    start_sec = trim_start_frames / fps if trim_start_frames > 0 else 0.0
+    end_trim_sec = trim_end_frames / fps if trim_end_frames > 0 else 0.0
+    target_dur = info.duration_sec - start_sec - end_trim_sec
+
     cmd = ["ffmpeg", "-y"]
-    if trim_start_frames > 0:
-        # Skip duplicate boundary frames so shared keyframes flow without stalling
-        cmd.extend(["-ss", f"{trim_start_frames / fps:.4f}"])
+    if start_sec > 0 and target_dur > 0.4:
+        cmd.extend(["-ss", f"{start_sec:.4f}"])
     cmd.extend(["-i", str(src)])
+
+    dur_args = ["-t", f"{target_dur:.4f}"] if (end_trim_sec > 0 and target_dur > 0.4) else []
 
     if info.has_audio:
         cmd.extend(
             [
+                *dur_args,
                 "-vf",
                 vf,
                 "-c:v",
@@ -304,13 +310,13 @@ def _normalize_single_clip(
             ]
         )
     else:
-        # Synthesize silent stereo track so concat across clips with/without audio never fails
         cmd.extend(
             [
                 "-f",
                 "lavfi",
                 "-i",
                 "anullsrc=channel_layout=stereo:sample_rate=48000",
+                *dur_args,
                 "-vf",
                 vf,
                 "-map",
@@ -342,13 +348,9 @@ def stitch_clips(
     fps: int = 24,
     flash_before_first_photo: Path | None = None,
     flash_after_clip_indices: dict[int, Path] | None = None,
+    apply_film_grain: bool = True,
 ) -> VideoProbe:
-    """Normalize and stitch ordered transition clips into one seamless fast-start MP4.
-
-    When `flash_before_first_photo` or `flash_after_clip_indices` are provided, deterministically
-    renders and splices crisp 0.50s camera-flash + shutter-click beats built directly from the
-    corresponding real input photographs.
-    """
+    """Normalize and stitch ordered transition clips with velocity-matched trims, 0.33s flashes & 35mm grain."""
     if not clip_paths:
         raise ValueError("At least one clip is required for stitching.")
 
@@ -368,19 +370,27 @@ def stitch_clips(
         )
         segments.append(start_flash)
 
+    last_clip_idx = len(clip_paths) - 1
     for idx, clip in enumerate(clip_paths):
         norm_path = work_dir / f"norm_{idx:03d}.mp4"
-        # Trim 2 duplicate boundary frames when flowing directly from a prior Omni clip
         prev_was_flash = (idx == 0 and flash_before_first_photo is not None) or (
             (idx - 1) in flash_after
         )
+        next_is_flash = idx in flash_after
+
+        # Velocity-matched trim: at internal non-flash junctions (e.g. obstacle_exit -> world_morph),
+        # trim 4 frames (~0.17s) off the decelerating tail and accelerating head to remove mid-walk pauses!
+        trim_start = 0 if (idx == 0 or prev_was_flash) else 4
+        trim_end = 0 if (idx == last_clip_idx or next_is_flash) else 4
+
         _normalize_single_clip(
             clip,
             norm_path,
             width=width,
             height=height,
             fps=fps,
-            trim_start_frames=(0 if (idx == 0 or prev_was_flash) else 2),
+            trim_start_frames=trim_start,
+            trim_end_frames=trim_end,
         )
         segments.append(norm_path)
 
@@ -409,9 +419,7 @@ def stitch_clips(
         )
         return probe_video(output_path)
 
-    # Build filter_complex with ZERO A/V drift:
-    # Apply tiny 15ms duration-preserving audio micro-fades on each segment, then concat
-    # video & audio together (`concat=n=K:v=1:a=1`) so shutter clicks stay locked to the exact flash frame!
+    # Zero-drift unified concat + subtle 35mm organic film-grain unification across all clips
     inputs: list[str] = []
     audio_prep_filters: list[str] = []
     concat_pairs: list[str] = []
@@ -424,7 +432,14 @@ def stitch_clips(
         )
         concat_pairs.append(f"[{i}:v:0][af{i}]")
 
-    concat_filter = f"{''.join(concat_pairs)}concat=n={len(segments)}:v=1:a=1[outv][outa]"
+    if apply_film_grain:
+        concat_filter = (
+            f"{''.join(concat_pairs)}concat=n={len(segments)}:v=1:a=1[rawv][outa];"
+            "[rawv]noise=alls=3:allf=t+u[outv]"
+        )
+    else:
+        concat_filter = f"{''.join(concat_pairs)}concat=n={len(segments)}:v=1:a=1[outv][outa]"
+
     filter_complex = ";".join([*audio_prep_filters, concat_filter])
     _run_cmd(
         [

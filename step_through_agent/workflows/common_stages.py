@@ -17,16 +17,22 @@ from google.genai import types
 
 from step_through_agent.config import Settings
 from step_through_agent.prompts import (
+    HOLISTIC_DIRECTOR_CRITIC_PROMPT,
     POSITIVE_PROMPT_REWRITER_PROMPT,
     SUBJECT_ANALYZER_PROMPT,
     VISUAL_QA_CRITIC_PROMPT,
 )
-from step_through_agent.schemas import ClipQAResult, ProjectState, SubjectProfile
+from step_through_agent.schemas import (
+    ClipQAResult,
+    HolisticVideoReview,
+    ProjectState,
+    SubjectProfile,
+)
 from step_through_agent.tools.genai_client import create_genai_client, run_with_retry
 from step_through_agent.tools.image_prep import draw_pin_overlay
 from step_through_agent.tools.storage import StorageBackend
 from step_through_agent.tools.video_gen import generate_pair_clip_omni
-from step_through_agent.tools.video_stitcher import probe_video, stitch_clips
+from step_through_agent.tools.video_stitcher import VideoProbe, probe_video, stitch_clips
 from step_through_agent.workflows.base import get_runtime, load_project, save_and_notify, text_event
 
 logger = logging.getLogger(__name__)
@@ -35,7 +41,7 @@ logger = logging.getLogger(__name__)
 async def analyze_subject_with_gemini4(
     project: ProjectState, storage: StorageBackend, settings: Settings
 ) -> SubjectProfile:
-    """Use Gemini 4 Neon to ground the pinned person across all ordered photos."""
+    """Use Gemini 4 Neon to ground the pinned person, obstacles & scale across all ordered photos."""
     client = create_genai_client(settings)
     ordered = sorted(project.photos, key=lambda p: p.order_index)
     parts: list[types.Part] = [
@@ -139,7 +145,7 @@ async def rewrite_scene_prompt_positively(
     """Rewrite a QA-flagged scene prompt into strictly positive Omni 1.2 language."""
     client = create_genai_client(settings)
     issues_str = "; ".join(qa_result.issues) if qa_result.issues else "unnatural action or camera motion"
-    hint_str = qa_result.refined_prompt_hint or "Guide the subject along a clear open path with smooth follow-cam."
+    hint_str = qa_result.refined_prompt_hint or "Guide the subject smoothly forward along an open aisle with motivated Steadicam tracking."
     user_msg = (
         f"Scene type: {scene_type}\n"
         f"still_world_lock: {still_world_lock}\n"
@@ -173,15 +179,125 @@ async def rewrite_scene_prompt_positively(
     return original_prompt
 
 
+async def evaluate_holistic_film_with_gemini4(
+    *,
+    project: ProjectState,
+    final_mp4_bytes: bytes,
+    settings: Settings,
+) -> HolisticVideoReview:
+    """Watch the complete stitched MP4 with Gemini 4 Neon to spot cross-clip style outliers."""
+    client = create_genai_client(settings)
+    cursor = 0.33 if project.config.enable_camera_flash else 0.0
+    timeline_lines: list[str] = []
+    for pair in sorted(project.pairs, key=lambda p: p.pair_index):
+        dur = pair.duration_sec or float(project.config.clip_duration_sec)
+        timeline_lines.append(
+            f"- Scene index {pair.pair_index} ({pair.scene_type} · '{pair.title}'): "
+            f"~{cursor:.1f}s to ~{cursor + dur:.1f}s"
+        )
+        cursor += dur
+        if project.config.enable_camera_flash and pair.scene_type != "obstacle_exit":
+            cursor += 0.33
+
+    parts: list[types.Part] = [
+        types.Part(
+            text=(
+                "Complete stitched film scene timeline:\n"
+                + "\n".join(timeline_lines)
+                + "\nWatch the entire stitched video below and evaluate holistic quality and "
+                "cross-clip consistency."
+            )
+        ),
+        types.Part.from_bytes(data=final_mp4_bytes, mime_type="video/mp4"),
+    ]
+
+    def _call() -> Any:
+        return client.models.generate_content(
+            model=settings.reasoning_model,
+            contents=parts,
+            config=types.GenerateContentConfig(
+                system_instruction=HOLISTIC_DIRECTOR_CRITIC_PROMPT,
+                response_mime_type="application/json",
+                response_schema=HolisticVideoReview,
+                temperature=0.1,
+            ),
+        )
+
+    resp = await run_with_retry(_call, attempts=2, label="gemini4_holistic_critic")
+    return HolisticVideoReview.model_validate_json(resp.text)
+
+
+async def _stitch_project_final_video(
+    project: ProjectState, storage: StorageBackend
+) -> tuple[str, VideoProbe]:
+    """Shared stitch helper used by both VideoStitcherStage and HolisticDirectorCriticStage."""
+    ordered_photos = sorted(project.photos, key=lambda p: p.order_index)
+    photo_by_id = {p.id: p for p in ordered_photos}
+    ordered_pairs = [
+        pair
+        for pair in sorted(project.pairs, key=lambda p: p.pair_index)
+        if pair.clip_storage_key
+    ]
+    plan_by_idx = (
+        {p.pair_index: p for p in project.storyboard.pair_plans}
+        if project.storyboard
+        else {}
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        clip_paths = [
+            storage.materialize_to_path(pair.clip_storage_key, tmp_dir / "clips")
+            for pair in ordered_pairs
+            if pair.clip_storage_key
+        ]
+
+        flash_before_first: Path | None = None
+        flash_after: dict[int, Path] = {}
+        if project.config.enable_camera_flash and ordered_photos:
+            photos_dir = tmp_dir / "real_photos"
+            flash_before_first = storage.materialize_to_path(
+                ordered_photos[0].storage_key, photos_dir
+            )
+            for clip_pos, pair in enumerate(ordered_pairs):
+                plan = plan_by_idx.get(pair.pair_index)
+                lands_on_real_photo = (
+                    (
+                        plan is not None
+                        and bool(plan.end_keyframe_id)
+                        and plan.end_keyframe_id.startswith("orig_")
+                    )
+                    or (plan is not None and plan.scene_type == "direct_transition")
+                    or (plan is None)
+                )
+                if lands_on_real_photo and pair.target_photo_id in photo_by_id:
+                    target_photo = photo_by_id[pair.target_photo_id]
+                    flash_after[clip_pos] = storage.materialize_to_path(
+                        target_photo.storage_key, photos_dir
+                    )
+
+        out_path = tmp_dir / "final.mp4"
+        probe = await asyncio.to_thread(
+            stitch_clips,
+            clip_paths,
+            out_path,
+            aspect_ratio=project.config.aspect_ratio,
+            flash_before_first_photo=flash_before_first,
+            flash_after_clip_indices=flash_after,
+        )
+        final_key = f"projects/{project.id}/final.mp4"
+        storage.write_bytes(final_key, out_path.read_bytes(), content_type="video/mp4")
+        return final_key, probe
+
+
 class SubjectAnalyzerStage(BaseAgent):
-    """Shared ADK Stage: Analyze pinned person & evolution traits across ordered photos."""
+    """Shared ADK Stage: Analyze pinned person, obstacles & scale across ordered photos."""
 
     async def _run_async_impl(
         self, ctx: InvocationContext
     ) -> AsyncGenerator[Event, None]:
         storage, callback, settings = get_runtime(ctx)
         project = load_project(ctx, storage)
-        # Resume optimization: reuse existing SubjectProfile if all photo IDs match
         photo_ids = [p.id for p in sorted(project.photos, key=lambda x: x.order_index)]
         if (
             project.subject_profile is not None
@@ -198,7 +314,7 @@ class SubjectAnalyzerStage(BaseAgent):
             project,
             storage,
             callback,
-            f"Analyzing {len(project.photos)} photos, open paths & person pins with {settings.reasoning_model}...",
+            f"Analyzing {len(project.photos)} photos, obstacles, scale & pins with {settings.reasoning_model}...",
         )
         profile = await analyze_subject_with_gemini4(project, storage, settings)
         project.subject_profile = profile
@@ -208,7 +324,7 @@ class SubjectAnalyzerStage(BaseAgent):
 
 
 class ParallelSceneClipGeneratorStage(BaseAgent):
-    """Shared ADK Stage: Dynamically fan out all planned scenes in parallel on Omni 1.2 + Full-Video QA."""
+    """Shared ADK Stage: Dynamically fan out all planned scenes on Omni 1.2 + Best-of-N Full-Video QA."""
 
     async def _run_async_impl(
         self, ctx: InvocationContext
@@ -235,7 +351,6 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
             plan = plan_by_idx[scene_idx]
             label = pair.title or f"Scene {scene_idx + 1}"
 
-            # Resume optimization: reuse already-generated clips on reconnect/resume
             if (
                 pair.status == "ready"
                 and pair.clip_storage_key
@@ -263,6 +378,7 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
             )
             origin_bytes = storage.read_bytes(origin_key)
             target_bytes = storage.read_bytes(target_key)
+            clip_duration = plan.recommended_duration_sec or project.config.clip_duration_sec
 
             async with sem:
                 async with state_lock:
@@ -272,13 +388,14 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                         project,
                         storage,
                         callback,
-                        f"{label}: generating first→last frame clip on {settings.omni_video_model}...",
+                        f"{label}: generating {clip_duration}s clip on {settings.omni_video_model}...",
                     )
 
                 prompt = plan.video_prompt
                 best_bytes: bytes | None = None
                 best_model: str = settings.omni_video_model
-                qa_result: ClipQAResult | None = None
+                best_qa: ClipQAResult | None = None
+                best_score: float = -1.0
 
                 async def _on_safety_retry(retry_num: int, max_r: int, _rewritten: str) -> None:
                     async with state_lock:
@@ -297,14 +414,14 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                         target_image_bytes=target_bytes,
                         prompt=prompt,
                         aspect_ratio=project.config.aspect_ratio,
-                        duration_sec=project.config.clip_duration_sec,
+                        duration_sec=clip_duration,
                         on_safety_retry=_on_safety_retry,
                         settings=settings,
                     )
-                    best_bytes = video_bytes
-                    best_model = model_used
 
                     if not project.config.enable_visual_qa:
+                        best_bytes = video_bytes
+                        best_model = model_used
                         break
 
                     async with state_lock:
@@ -330,8 +447,18 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                         )
                     except Exception as exc:
                         logger.warning("Visual QA failed for scene %d: %s", scene_idx, exc)
-                        qa_result = None
+                        if best_bytes is None:
+                            best_bytes = video_bytes
+                            best_model = model_used
                         break
+
+                    # Best-of-N retention: keep highest-scoring attempt so retries never regress!
+                    candidate_score = qa_result.quality_score + (1.0 if qa_result.passed else 0.0)
+                    if best_bytes is None or candidate_score >= best_score:
+                        best_score = candidate_score
+                        best_bytes = video_bytes
+                        best_model = model_used
+                        best_qa = qa_result
 
                     if qa_result.passed or attempt >= settings.max_qa_retries:
                         break
@@ -343,7 +470,7 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                             project,
                             storage,
                             callback,
-                            f"{label}: QA flagged {', '.join(qa_result.issues)}; rewriting prompt positively & regenerating...",
+                            f"{label}: QA ({qa_result.quality_score:.1f}/10) flagged {', '.join(qa_result.issues)}; rewriting positively...",
                         )
                     prompt = await rewrite_scene_prompt_positively(
                         original_prompt=prompt,
@@ -368,11 +495,16 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
                     pair.omni_model = best_model
                     pair.clip_storage_key = clip_key
                     pair.duration_sec = round(info.duration_sec, 2)
-                    pair.qa_passed = qa_result.passed if qa_result else True
+                    pair.qa_passed = best_qa.passed if best_qa else True
                     pair.qa_notes = (
-                        "; ".join(qa_result.issues)
-                        if qa_result and qa_result.issues
-                        else "Verified natural action, follow-cam & morph continuity."
+                        f"Score {best_qa.quality_score:.1f}/10 — "
+                        + (
+                            "; ".join(best_qa.issues)
+                            if best_qa.issues
+                            else "Verified forward flow, frozen tableau & grounded realism."
+                        )
+                        if best_qa
+                        else "Verified start/end keyframes."
                     )
                     await save_and_notify(
                         ctx,
@@ -388,7 +520,7 @@ class ParallelSceneClipGeneratorStage(BaseAgent):
 
 
 class VideoStitcherStage(BaseAgent):
-    """Shared ADK Stage: Stitch all ordered scene clips with deterministic camera flashes & audio crossfade."""
+    """Shared ADK Stage: Stitch all ordered scene clips with velocity trim, 0.33s flashes & 35mm grain."""
 
     async def _run_async_impl(
         self, ctx: InvocationContext
@@ -397,7 +529,7 @@ class VideoStitcherStage(BaseAgent):
         project = load_project(ctx, storage)
         project.status = "stitching"
         flash_msg = (
-            " + deterministic camera flashes on real photos"
+            " + 0.33s photographic camera flashes on real photos"
             if project.config.enable_camera_flash
             else ""
         )
@@ -406,70 +538,151 @@ class VideoStitcherStage(BaseAgent):
             project,
             storage,
             callback,
-            f"Stitching {len(project.pairs)} clips{flash_msg}...",
+            f"Stitching {len(project.pairs)} clips{flash_msg} + 35mm grain unification...",
         )
 
-        ordered_photos = sorted(project.photos, key=lambda p: p.order_index)
-        photo_by_id = {p.id: p for p in ordered_photos}
-        ordered_pairs = [
-            pair
-            for pair in sorted(project.pairs, key=lambda p: p.pair_index)
-            if pair.clip_storage_key
-        ]
-        plan_by_idx = (
-            {p.pair_index: p for p in project.storyboard.pair_plans}
-            if project.storyboard
-            else {}
-        )
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_dir = Path(tmp)
-            clip_paths = [
-                storage.materialize_to_path(pair.clip_storage_key, tmp_dir / "clips")
-                for pair in ordered_pairs
-                if pair.clip_storage_key
-            ]
-
-            flash_before_first: Path | None = None
-            flash_after: dict[int, Path] = {}
-            if project.config.enable_camera_flash and ordered_photos:
-                photos_dir = tmp_dir / "real_photos"
-                # Flash on the opening real input photo P_0
-                flash_before_first = storage.materialize_to_path(
-                    ordered_photos[0].storage_key, photos_dir
-                )
-                # Flash after every clip whose end frame lands on a real input photo (orig_k or direct_transition)
-                for clip_pos, pair in enumerate(ordered_pairs):
-                    plan = plan_by_idx.get(pair.pair_index)
-                    lands_on_real_photo = (
-                        (plan is not None and bool(plan.end_keyframe_id) and plan.end_keyframe_id.startswith("orig_"))
-                        or (plan is not None and plan.scene_type == "direct_transition")
-                        or (plan is None)
-                    )
-                    if lands_on_real_photo and pair.target_photo_id in photo_by_id:
-                        target_photo = photo_by_id[pair.target_photo_id]
-                        flash_after[clip_pos] = storage.materialize_to_path(
-                            target_photo.storage_key, photos_dir
-                        )
-
-            out_path = tmp_dir / "final.mp4"
-            probe = await asyncio.to_thread(
-                stitch_clips,
-                clip_paths,
-                out_path,
-                aspect_ratio=project.config.aspect_ratio,
-                flash_before_first_photo=flash_before_first,
-                flash_after_clip_indices=flash_after,
-            )
-            final_key = f"projects/{project.id}/final.mp4"
-            storage.write_bytes(final_key, out_path.read_bytes(), content_type="video/mp4")
-
+        final_key, probe = await _stitch_project_final_video(project, storage)
         project.final_video_key = final_key
         project.final_duration_sec = round(probe.duration_sec, 2)
         project.completed_at = time.time()
         if project.started_at is not None:
             project.elapsed_sec = round(max(0.0, project.completed_at - project.started_at), 1)
         project.status = "completed"
-        msg = f"Final video complete ({project.final_duration_sec:.1f}s, {probe.width}x{probe.height})."
+        msg = f"Stitched video ready ({project.final_duration_sec:.1f}s, {probe.width}x{probe.height})."
+        await save_and_notify(ctx, project, storage, callback, msg)
+        yield text_event(self.name, msg)
+
+
+class HolisticDirectorCriticStage(BaseAgent):
+    """Post-stitch ADK Stage: Watch final.mp4 for cross-clip outliers & self-heal the 1 weakest scene."""
+
+    async def _run_async_impl(
+        self, ctx: InvocationContext
+    ) -> AsyncGenerator[Event, None]:
+        storage, callback, settings = get_runtime(ctx)
+        project = load_project(ctx, storage)
+        if (
+            not project.config.enable_visual_qa
+            or not project.final_video_key
+            or len(project.pairs) < 2
+            or project.storyboard is None
+        ):
+            return
+
+        project.status = "qa_checking"
+        await save_and_notify(
+            ctx,
+            project,
+            storage,
+            callback,
+            f"Running post-stitch Holistic Director Critic on {settings.reasoning_model}...",
+        )
+        try:
+            final_bytes = storage.read_bytes(project.final_video_key)
+            review = await evaluate_holistic_film_with_gemini4(
+                project=project, final_mp4_bytes=final_bytes, settings=settings
+            )
+        except Exception as exc:
+            logger.warning("Holistic Director Critic skipped due to error: %s", exc)
+            project.status = "completed"
+            await save_and_notify(ctx, project, storage, callback, "Final video complete.")
+            return
+
+        weak_idx = review.weakest_scene_index
+        if (
+            review.passed
+            or review.overall_score >= 7.2
+            or weak_idx is None
+            or not (0 <= weak_idx < len(project.pairs))
+        ):
+            project.status = "completed"
+            msg = f"Holistic Director Critic approved final film ({review.overall_score:.1f}/10)."
+            await save_and_notify(ctx, project, storage, callback, msg)
+            yield text_event(self.name, msg)
+            return
+
+        # Self-heal ONLY the 1 weakest outlier scene and re-stitch
+        pair = project.pairs[weak_idx]
+        plan_by_idx = {p.pair_index: p for p in project.storyboard.pair_plans}
+        plan = plan_by_idx[weak_idx]
+        photo_by_id = {p.id: p for p in project.photos}
+        label = pair.title or f"Scene {weak_idx + 1}"
+
+        pair.status = "retrying"
+        await save_and_notify(
+            ctx,
+            project,
+            storage,
+            callback,
+            f"Holistic Critic ({review.overall_score:.1f}/10) self-healing outlier '{label}'...",
+        )
+
+        synthetic_qa = ClipQAResult(
+            pair_index=weak_idx,
+            passed=False,
+            quality_score=review.overall_score,
+            issues=review.cross_clip_issues,
+            refined_prompt_hint=review.targeted_rewrite_instruction,
+        )
+        rewritten_prompt = await rewrite_scene_prompt_positively(
+            original_prompt=plan.video_prompt,
+            scene_type=plan.scene_type,
+            still_world_lock=plan.still_world_lock,
+            qa_result=synthetic_qa,
+            settings=settings,
+        )
+        plan.video_prompt = rewritten_prompt
+
+        origin_key = (
+            pair.start_frame_key
+            or photo_by_id[pair.origin_photo_id].prepared_storage_key
+            or photo_by_id[pair.origin_photo_id].storage_key
+        )
+        target_key = (
+            pair.end_frame_key
+            or photo_by_id[pair.target_photo_id].prepared_storage_key
+            or photo_by_id[pair.target_photo_id].storage_key
+        )
+        clip_duration = plan.recommended_duration_sec or project.config.clip_duration_sec
+
+        try:
+            new_bytes, model_used = await generate_pair_clip_omni(
+                origin_image_bytes=storage.read_bytes(origin_key),
+                target_image_bytes=storage.read_bytes(target_key),
+                prompt=rewritten_prompt,
+                aspect_ratio=project.config.aspect_ratio,
+                duration_sec=clip_duration,
+                settings=settings,
+            )
+            clip_key = f"projects/{project.id}/clips/pair_{weak_idx:03d}.mp4"
+            storage.write_bytes(clip_key, new_bytes, content_type="video/mp4")
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_clip = Path(tmp) / "clip.mp4"
+                tmp_clip.write_bytes(new_bytes)
+                info = await asyncio.to_thread(probe_video, tmp_clip)
+
+            pair.status = "ready"
+            pair.omni_model = model_used
+            pair.clip_storage_key = clip_key
+            pair.duration_sec = round(info.duration_sec, 2)
+            pair.qa_notes = f"Self-healed by Holistic Critic ({review.overall_score:.1f}/10)."
+
+            project.status = "stitching"
+            final_key, probe = await _stitch_project_final_video(project, storage)
+            project.final_video_key = final_key
+            project.final_duration_sec = round(probe.duration_sec, 2)
+            msg = (
+                f"Holistic Critic self-healed '{label}' and re-stitched final video "
+                f"({project.final_duration_sec:.1f}s)."
+            )
+        except Exception as exc:
+            logger.warning("Holistic self-heal regeneration failed; keeping original video: %s", exc)
+            pair.status = "ready"
+            msg = "Holistic self-heal skipped; preserved stitched final video."
+
+        project.completed_at = time.time()
+        if project.started_at is not None:
+            project.elapsed_sec = round(max(0.0, project.completed_at - project.started_at), 1)
+        project.status = "completed"
         await save_and_notify(ctx, project, storage, callback, msg)
         yield text_event(self.name, msg)

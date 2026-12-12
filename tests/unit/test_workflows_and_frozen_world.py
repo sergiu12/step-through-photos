@@ -16,6 +16,7 @@ from step_through_agent.agent import run_pipeline_for_project
 from step_through_agent.schemas import (
     ClipQAResult,
     GenerationConfig,
+    HolisticVideoReview,
     KeyframeSpec,
     PairPlan,
     PhotoAnalysis,
@@ -83,25 +84,69 @@ def test_workflow_registry_lists_built_ins_and_supports_custom_registration():
 
 def test_frozen_world_scene_graph_continuity_with_and_without_bridge():
     photos = _sample_photos(4)
+    # Mark photo 1 (bistro) as seated_behind_obstacle=True; photos 0, 2, 3 unobstructed
+    analyses = [
+        PhotoAnalysis(
+            photo_id=photos[0].id,
+            order_index=0,
+            person_description="Standing.",
+            scene_description="Courtyard.",
+            seated_behind_obstacle=False,
+            subject_scale_fraction=0.5,
+        ),
+        PhotoAnalysis(
+            photo_id=photos[1].id,
+            order_index=1,
+            person_description="Seated behind bistro table.",
+            scene_description="Bistro.",
+            seated_behind_obstacle=True,
+            obstacle_description="wooden dining table",
+            subject_scale_fraction=0.45,
+        ),
+        PhotoAnalysis(
+            photo_id=photos[2].id,
+            order_index=2,
+            person_description="Standing on trail.",
+            scene_description="Coast.",
+            seated_behind_obstacle=False,
+            subject_scale_fraction=0.75,
+        ),
+        PhotoAnalysis(
+            photo_id=photos[3].id,
+            order_index=3,
+            person_description="Standing in apartment.",
+            scene_description="Apartment.",
+            seated_behind_obstacle=False,
+            subject_scale_fraction=0.45,
+        ),
+    ]
 
-    # Two-phase decoupled forward flow: 2 scenes per transition -> 6 scenes, 3 bridge keyframes
-    kfs, scenes = build_frozen_world_scene_graph(photos, include_bridge=True)
-    assert len(kfs) == 3
-    assert all(k["role"] == "origin_in_target_env" for k in kfs)
-    assert len(scenes) == 6
-    assert scenes[0]["scene_type"] == "env_evolution"
+    # Adaptive mode: ONLY seated photo 1 gets an obstacle-clearance keyframe + 4s obstacle_exit!
+    kfs, scenes = build_frozen_world_scene_graph(
+        photos, include_bridge=True, photo_analyses=analyses, base_duration_sec=6
+    )
+    assert len(kfs) == 1
+    assert kfs[0]["keyframe_id"] == "clear_1"
+    assert kfs[0]["role"] == "exit_staging"
+    assert len(scenes) == 4  # pair0 (1), pair1 (obstacle_exit + world_morph = 2), pair2 (1)
+    assert [s["scene_type"] for s in scenes] == [
+        "world_morph",
+        "obstacle_exit",
+        "world_morph",
+        "world_morph",
+    ]
+    assert scenes[1]["recommended_duration_sec"] == 4
+    # Large scale gap (0.75 vs 0.45) adaptively boosts duration to 8s
+    assert scenes[3]["recommended_duration_sec"] == 8
     assert scenes[0]["start_keyframe_id"] == "orig_0"
-    assert scenes[0]["end_keyframe_id"] == "bridge_0"
-    assert scenes[1]["scene_type"] == "subject_morph_arrival"
-    assert scenes[1]["start_keyframe_id"] == "bridge_0"
-    assert scenes[1]["end_keyframe_id"] == "orig_1"
     assert scenes[-1]["end_keyframe_id"] == "orig_3"
-    # Every adjacent scene must share its exact boundary keyframe!
     for i in range(len(scenes) - 1):
         assert scenes[i]["end_keyframe_id"] == scenes[i + 1]["start_keyframe_id"]
 
-    # Compact mode (1 continuous world_morph scene per transition): 3 scenes, 0 extra keyframes
-    kfs_c, scenes_c = build_frozen_world_scene_graph(photos, include_bridge=False)
+    # Compact mode (include_bridge=False): 0 extra keyframes, 3 unbroken world_morph scenes
+    kfs_c, scenes_c = build_frozen_world_scene_graph(
+        photos, include_bridge=False, photo_analyses=analyses
+    )
     assert len(kfs_c) == 0
     assert len(scenes_c) == 3
     assert all(s["scene_type"] == "world_morph" for s in scenes_c)
@@ -187,9 +232,11 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
             PhotoAnalysis(
                 photo_id=p0.id,
                 order_index=0,
-                person_description="Daniel standing left in navy suit holding diploma.",
-                scene_description="Sunlit university courtyard.",
-                pose_and_anchor="Standing left of center holding rolled diploma.",
+                person_description="Daniel seated behind table.",
+                scene_description="Sunlit cafe table.",
+                pose_and_anchor="Seated behind wooden table.",
+                seated_behind_obstacle=True,
+                obstacle_description="wooden table",
             ),
             PhotoAnalysis(
                 photo_id=p1.id,
@@ -202,49 +249,50 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     )
     fake_plan = StoryboardPlan(
         workflow_id="frozen_world_walkthrough",
-        story_summary="Daniel strides forward as the courtyard evolves into the bistro, then morphs into his bistro shirt as he sits.",
+        story_summary="Daniel clears the table into the open aisle, then flows smoothly into Photo 2.",
         keyframe_specs=[
             KeyframeSpec(
-                keyframe_id="bridge_0",
-                photo_id=p1.id,
-                origin_photo_id=p0.id,
-                role="origin_in_target_env",
-                label="Photo 1 Subject → Photo 2 World",
-                edit_prompt="Daniel wearing his navy graduation suit strides forward down the open bistro aisle toward his empty chair; friends frozen.",
+                keyframe_id="clear_0",
+                photo_id=p0.id,
+                role="exit_staging",
+                label="Photo 1 Open-Aisle Clearance",
+                edit_prompt="Daniel stands in the open aisle beside the table at matching scale; seat empty; bystanders frozen.",
             ),
         ],
         pair_plans=[
             PairPlan(
                 pair_index=0,
-                scene_type="env_evolution",
-                title="Evolve World 1 → 2",
+                scene_type="obstacle_exit",
+                title="Clear Table · Photo 1",
                 origin_photo_id=p0.id,
-                target_photo_id=p1.id,
+                target_photo_id=p0.id,
                 start_keyframe_id="orig_0",
-                end_keyframe_id="bridge_0",
+                end_keyframe_id="clear_0",
                 start_frame_label="Photo 1",
-                end_frame_label="World 2 (Origin Look)",
-                still_world_lock=False,
-                origin_motion="Daniel steps forward from the courtyard.",
-                transition_action="Steadicam tracks Daniel in his navy suit as the courtyard physically evolves into the warm bistro.",
-                target_arrival="Daniel strides forward inside the bistro.",
-                video_prompt="Steadicam follows Daniel striding forward in his navy suit as the 3D environment evolves into the bistro.",
+                end_frame_label="Photo 1 Open Aisle",
+                still_world_lock=True,
+                recommended_duration_sec=4,
+                origin_motion="Daniel pushes his chair back and steps into the aisle.",
+                transition_action="Steadicam tracks Daniel stepping around the table.",
+                target_arrival="Daniel strides forward in the open aisle.",
+                video_prompt="Steadicam follows Daniel stepping laterally around the table into the open aisle while bystanders hold still.",
             ),
             PairPlan(
                 pair_index=1,
-                scene_type="subject_morph_arrival",
-                title="Morph & Arrive Photo 2",
-                origin_photo_id=p1.id,
+                scene_type="world_morph",
+                title="Flow 1 → 2",
+                origin_photo_id=p0.id,
                 target_photo_id=p1.id,
-                start_keyframe_id="bridge_0",
+                start_keyframe_id="clear_0",
                 end_keyframe_id="orig_1",
-                start_frame_label="World 2 (Origin Look)",
+                start_frame_label="Photo 1 Open Aisle",
                 end_frame_label="Photo 2",
                 still_world_lock=True,
-                origin_motion="Daniel continues forward along the open bistro aisle.",
-                transition_action="Steadicam tracks Daniel as his navy suit morphs into his charcoal shirt and he sits into his exact pose.",
+                recommended_duration_sec=6,
+                origin_motion="Daniel continues mid-stride forward.",
+                transition_action="Motivated Steadicam sweep morphs both environment and outfit into Photo 2.",
                 target_arrival="Daniel settles into his exact Photo 2 pose.",
-                video_prompt="Steadicam tracks Daniel striding forward in the frozen bistro as his outfit morphs into the charcoal shirt and he sits.",
+                video_prompt="Steadicam tracks Daniel striding forward as the 3D environment and his outfit morph organically into Photo 2.",
             ),
         ],
     )
@@ -262,7 +310,7 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
             new=AsyncMock(return_value=fake_plan),
         ),
         patch(
-            "step_through_agent.workflows.frozen_world.generate_bridge_keyframe_nb3",
+            "step_through_agent.workflows.frozen_world.generate_staging_keyframe_nb3",
             new=AsyncMock(return_value=(sample_jpg, "gemini-nano-banana-3")),
         ),
         patch(
@@ -279,8 +327,8 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     assert result.estimated_total_sec is not None and result.estimated_total_sec > 100.0
     assert len(result.pairs) == 2
     assert [p.scene_type for p in result.pairs] == [
-        "env_evolution",
-        "subject_morph_arrival",
+        "obstacle_exit",
+        "world_morph",
     ]
     assert all(p.nano_banana_model == "gemini-nano-banana-3" for p in result.pairs)
     assert result.final_video_key is not None
@@ -289,8 +337,8 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     probe = probe_video(final_mp4)
     assert probe.has_video and probe.has_audio
     assert probe.width == 1280 and probe.height == 720
-    # 2 clips (~1.2s each) + 2 deterministic camera flashes (~0.42s each on Photo 1 & Photo 2)
-    assert probe.duration_sec > 2.9
+    # 2 clips (~1.2s each minus 4-frame velocity trim) + 2 flashes (~0.33s each)
+    assert probe.duration_sec > 2.4
 
     # Simulate a server restart mid-run: mark status=generating_clips with clip 0 ready, clip 1 queued
     resumed_state = manager.get_project(project.id)
@@ -304,7 +352,7 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     detected = restarted_manager.get_project(project.id)
     assert detected.stalled is True
 
-    # Resuming must skip subject analysis, story director, bridge keyframe, AND already-ready clip 0
+    # Resuming must skip subject analysis, story director, clearance keyframe, AND already-ready clip 0
     analyze_mock = AsyncMock()
     director_mock = AsyncMock()
     nb3_mock = AsyncMock()
@@ -313,7 +361,7 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     with (
         patch("step_through_agent.workflows.common_stages.analyze_subject_with_gemini4", new=analyze_mock),
         patch("step_through_agent.workflows.frozen_world._direct_frozen_world_story", new=director_mock),
-        patch("step_through_agent.workflows.frozen_world.generate_bridge_keyframe_nb3", new=nb3_mock),
+        patch("step_through_agent.workflows.frozen_world.generate_staging_keyframe_nb3", new=nb3_mock),
         patch("step_through_agent.workflows.common_stages.generate_pair_clip_omni", new=omni_mock),
     ):
         resumed = await run_pipeline_for_project(detected, storage=storage)
@@ -395,10 +443,9 @@ async def test_full_video_qa_and_positive_prompt_rewriter_loop(tmp_path: Path, q
     qa_fail = ClipQAResult(
         pair_index=0,
         passed=False,
+        quality_score=5.2,
         start_frame_matches=True,
         end_frame_matches=True,
-        subject_continuity=True,
-        still_world_preserved=True,
         natural_action_and_path=False,
         camera_follows_subject=True,
         clean_morph_not_dissolve=True,
@@ -408,10 +455,9 @@ async def test_full_video_qa_and_positive_prompt_rewriter_loop(tmp_path: Path, q
     qa_pass = ClipQAResult(
         pair_index=0,
         passed=True,
+        quality_score=8.4,
         start_frame_matches=True,
         end_frame_matches=True,
-        subject_continuity=True,
-        still_world_preserved=True,
         natural_action_and_path=True,
         camera_follows_subject=True,
         clean_morph_not_dissolve=True,
@@ -423,6 +469,15 @@ async def test_full_video_qa_and_positive_prompt_rewriter_loop(tmp_path: Path, q
     qa_mock = AsyncMock(side_effect=[qa_fail, qa_pass])
     rewrite_mock = AsyncMock(
         return_value="Daniel rises smoothly and walks forward along the wide open foreground aisle as a smooth Steadicam tracks him."
+    )
+    holistic_mock = AsyncMock(
+        return_value=HolisticVideoReview(
+            overall_score=8.5,
+            passed=True,
+            weakest_scene_index=None,
+            cross_clip_issues=[],
+            targeted_rewrite_instruction="",
+        )
     )
 
     with (
@@ -446,6 +501,10 @@ async def test_full_video_qa_and_positive_prompt_rewriter_loop(tmp_path: Path, q
             "step_through_agent.workflows.common_stages.rewrite_scene_prompt_positively",
             new=rewrite_mock,
         ),
+        patch(
+            "step_through_agent.workflows.common_stages.evaluate_holistic_film_with_gemini4",
+            new=holistic_mock,
+        ),
     ):
         result = await run_pipeline_for_project(project, storage=storage)
 
@@ -454,6 +513,7 @@ async def test_full_video_qa_and_positive_prompt_rewriter_loop(tmp_path: Path, q
     assert qa_mock.call_count == 2
     assert rewrite_mock.call_count == 1
     assert result.pairs[0].qa_passed is True
+    assert "8.4/10" in (result.pairs[0].qa_notes or "")
     # Confirm the second Omni call received the positively rewritten prompt
     second_call_prompt = omni_mock.call_args_list[1].kwargs["prompt"]
     assert "wide open foreground aisle" in second_call_prompt

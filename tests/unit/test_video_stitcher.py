@@ -58,8 +58,8 @@ def test_stitch_three_clips_mixed_audio_and_extract_qa_frames(tmp_path: Path):
     assert probe.height == 720
     assert probe.video_codec == "h264"
     assert probe.audio_codec == "aac"
-    # 3 * 1.5s minus 2 boundary frames (~0.08s)
-    assert 4.1 <= probe.duration_sec <= 4.7
+    # 3 * 1.5s minus 4 velocity-matched boundary trims (4 frames each = 0.67s) -> ~3.83s
+    assert 3.6 <= probe.duration_sec <= 4.1
 
     first_jpg, mid_jpg, last_jpg = extract_qa_frames(output, tmp_path / "frames")
     assert len(first_jpg) > 1000
@@ -81,7 +81,7 @@ def test_generate_camera_flash_clip_and_stitch_with_flashes(tmp_path: Path, qa_p
     assert flash_probe.has_audio is True
     assert flash_probe.width == 1280
     assert flash_probe.height == 720
-    assert 0.35 <= flash_probe.duration_sec <= 0.55
+    assert 0.28 <= flash_probe.duration_sec <= 0.45
 
     # Extract peak flash frame (frame index 1 -> ~0.042s) and settled real photo frame (~0.40s)
     peak_jpg = tmp_path / "peak.jpg"
@@ -108,7 +108,7 @@ def test_generate_camera_flash_clip_and_stitch_with_flashes(tmp_path: Path, qa_p
             "-i",
             str(flash_mp4),
             "-vf",
-            "select=eq(n\\,8)",
+            "select=eq(n\\,6)",
             "-frames:v",
             "1",
             str(settled_jpg),
@@ -141,5 +141,5 @@ def test_generate_camera_flash_clip_and_stitch_with_flashes(tmp_path: Path, qa_p
     )
     assert probe.has_video and probe.has_audio
     assert probe.width == 1280 and probe.height == 720
-    # 2 * 1.2s + 2 * 0.5s flash = ~3.4s (minus short acrossfade overlap)
-    assert probe.duration_sec >= 2.8
+    # 2 * 1.2s (minus 4-frame internal trim) + 2 * 0.33s flash = ~2.7s
+    assert probe.duration_sec >= 2.3

@@ -101,6 +101,7 @@ def create_workflow_from_template(
       -> ParallelSceneClipGeneratorStage -> VideoStitcherStage -> [post_stages...]
     """
     from step_through_agent.workflows.common_stages import (
+        HolisticDirectorCriticStage,
         ParallelSceneClipGeneratorStage,
         SubjectAnalyzerStage,
         VideoStitcherStage,
@@ -117,6 +118,7 @@ def create_workflow_from_template(
                 keyframe_stage_factory(),
                 ParallelSceneClipGeneratorStage(name="parallel_scene_generator"),
                 VideoStitcherStage(name="video_stitcher"),
+                HolisticDirectorCriticStage(name="holistic_director_critic"),
             ]
         )
         if post_stages_factory:

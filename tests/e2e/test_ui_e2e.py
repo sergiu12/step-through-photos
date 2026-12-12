@@ -45,10 +45,10 @@ def test_ui_end_to_end_journey(qa_photos):
         )
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-        # 1. Open Studio UI, verify v0.4.0 badge, and start a clean project via the Projects switcher
+        # 1. Open Studio UI, verify v0.5.0 badge, and start a clean project via the Projects switcher
         page.goto(base_url, wait_until="networkidle")
         assert page.get_by_text("Step Through Photos").first.is_visible()
-        assert "v0.4.0" in page.get_by_test_id("app-version-badge").inner_text()
+        assert "v0.5.0" in page.get_by_test_id("app-version-badge").inner_text()
         page.get_by_test_id("projects-menu-btn").click()
         page.get_by_test_id("new-project-btn").click()
         page.wait_for_timeout(300)

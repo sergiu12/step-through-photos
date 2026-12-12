@@ -19,6 +19,7 @@ SceneType = Literal[
     "photo_entrance",
     "env_evolution",
     "subject_morph_arrival",
+    "obstacle_exit",
 ]
 KeyframeRole = Literal[
     "original",
@@ -115,6 +116,20 @@ class PhotoAnalysis(BaseModel):
         default="",
         description="Age cues, facial hair/beard, hairstyle, and clothing in this specific photo.",
     )
+    seated_behind_obstacle: bool = Field(
+        default=False,
+        description="True when the target person is seated behind a table, counter, desk, or railing that blocks walking straight forward.",
+    )
+    obstacle_description: str = Field(
+        default="",
+        description="Specific physical obstacle in front of the subject if seated_behind_obstacle is true (e.g. 'wooden bistro dining table with plates and wine glasses').",
+    )
+    subject_scale_fraction: float = Field(
+        default=0.5,
+        ge=0.05,
+        le=1.0,
+        description="Approximate fraction of frame height occupied by the visible subject (used for match-cut framing).",
+    )
     other_people_count: int = Field(0, ge=0)
     crowded_or_occluded: bool = Field(
         False,
@@ -185,6 +200,12 @@ class PairPlan(BaseModel):
     start_frame_label: str = ""
     end_frame_label: str = ""
     still_world_lock: bool = False
+    recommended_duration_sec: int | None = Field(
+        default=None,
+        ge=3,
+        le=12,
+        description="Adaptive per-scene duration (e.g. 4s for obstacle_exit, 6-8s for world_morph).",
+    )
     origin_motion: str = Field(
         ..., description="How the pointed person animates naturally inside the start frame."
     )
@@ -225,21 +246,45 @@ class BridgeKeyframeQAResult(BaseModel):
 
 
 class ClipQAResult(BaseModel):
-    """Full-video QA assessment of a generated Omni 1.2 clip."""
+    """Full-video QA assessment of a generated Omni 1.2 clip with numeric score for Best-of-N."""
 
     pair_index: int
     passed: bool
+    quality_score: float = Field(
+        default=7.0,
+        ge=0.0,
+        le=10.0,
+        description="Overall clip quality score (0-10) used to retain the best attempt across retries.",
+    )
     start_frame_matches: bool = True
     end_frame_matches: bool = True
     natural_action_and_path: bool = True
     no_backward_or_oscillating_motion: bool = True
+    no_obstacle_clipping: bool = True
     camera_follows_subject: bool = True
     clean_morph_not_dissolve: bool = True
+    consistent_grounded_style: bool = True
     clean_phase_separation: bool = True
     subject_animated_correctly: bool = True
     world_remained_still: bool = True
     issues: list[str] = Field(default_factory=list)
     refined_prompt_hint: str = ""
+
+
+class HolisticVideoReview(BaseModel):
+    """Post-stitch full-film critique by Gemini 4 Neon to catch cross-clip inconsistencies."""
+
+    overall_score: float = Field(..., ge=0.0, le=10.0)
+    passed: bool
+    weakest_scene_index: int | None = Field(
+        default=None,
+        description="0-based scene index of the single weakest outlier clip to regenerate, or null if none.",
+    )
+    cross_clip_issues: list[str] = Field(default_factory=list)
+    targeted_rewrite_instruction: str = Field(
+        default="",
+        description="Strictly positive filmmaking instruction to fix the weakest scene and harmonize its style with the rest of the film.",
+    )
 
 
 class PairProgress(BaseModel):

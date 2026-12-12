@@ -38,7 +38,8 @@ export interface PairProgress {
     | "world_morph"
     | "photo_entrance"
     | "env_evolution"
-    | "subject_morph_arrival";
+    | "subject_morph_arrival"
+    | "obstacle_exit";
   title?: string;
   origin_photo_id: string;
   target_photo_id: string;
@@ -114,12 +115,9 @@ export function estimatePipelineDurationSec(
   let prepSec = 10;
   let scenesPerPair = 1;
   if (isFrozen) {
-    const numBridgeKeyframes = config.include_world_dissolve_bridge ? numPairs : 0;
-    prepSec =
-      numBridgeKeyframes > 0
-        ? Math.ceil(numBridgeKeyframes / parallel) * (config.enable_visual_qa ? 36 : 26)
-        : 6;
-    scenesPerPair = config.include_world_dissolve_bridge ? 2 : 1;
+    const estClearanceKfs = config.include_world_dissolve_bridge ? Math.ceil(numPairs * 0.4) : 0;
+    prepSec = estClearanceKfs > 0 ? Math.ceil(estClearanceKfs / parallel) * 32 : 6;
+    scenesPerPair = config.include_world_dissolve_bridge ? 1.4 : 1;
   }
   const totalScenes = numPairs * scenesPerPair;
   const clipWaves = Math.ceil(totalScenes / parallel);

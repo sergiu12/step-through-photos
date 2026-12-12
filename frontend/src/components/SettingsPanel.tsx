@@ -40,8 +40,7 @@ export function SettingsPanel({
   const pinnedCount = photos.filter((p) => p.pin !== null).length;
   const pairCount = Math.max(0, photos.length - 1);
   const isFrozenWorld = config.workflow_id === "frozen_world_walkthrough";
-  const scenesPerPair = isFrozenWorld ? (config.include_world_dissolve_bridge ? 2 : 1) : 1;
-  const sceneCount = pairCount * scenesPerPair;
+  const sceneCount = pairCount;
   const ready = photos.length >= 2 && pinnedCount === photos.length && !isGenerating;
   const estimatedDuration = sceneCount * config.clip_duration_sec;
   const estimatedRenderSec = estimatePipelineDurationSec(photos.length, config);
@@ -100,7 +99,7 @@ export function SettingsPanel({
         <label className="flex cursor-pointer items-center justify-between rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-3 py-2">
           <span className="flex items-center gap-2 text-[11px] text-indigo-200">
             <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-            Two-Phase 3D Morph Bridge (2 scenes/pair)
+            Adaptive Table/Obstacle Clearance Exits
           </span>
           <input
             type="checkbox"
