@@ -90,6 +90,7 @@ def create_workflow_from_template(
     metadata: WorkflowMetadata,
     director_stage_factory: Callable[[], BaseAgent],
     keyframe_stage_factory: Callable[[], BaseAgent],
+    planner_stage_factory: Callable[[], BaseAgent] | None = None,
     agent_name: str | None = None,
     pre_stages_factory: Callable[[], list[BaseAgent]] | None = None,
     post_stages_factory: Callable[[], list[BaseAgent]] | None = None,
@@ -97,8 +98,9 @@ def create_workflow_from_template(
     """Compose a generalized ADK workflow by plugging custom stages into the standard pipeline.
 
     Default template order:
-      [pre_stages...] -> SubjectAnalyzerStage -> director_stage -> keyframe_stage
-      -> ParallelSceneClipGeneratorStage -> VideoStitcherStage -> [post_stages...]
+      [pre_stages...] -> SubjectAnalyzerStage -> [planner_stage] -> director_stage
+      -> keyframe_stage -> ParallelSceneClipGeneratorStage -> VideoStitcherStage
+      -> HolisticDirectorCriticStage -> [post_stages...]
     """
     from step_through_agent.workflows.common_stages import (
         HolisticDirectorCriticStage,
@@ -111,9 +113,11 @@ def create_workflow_from_template(
         stages: list[BaseAgent] = []
         if pre_stages_factory:
             stages.extend(pre_stages_factory())
+        stages.append(SubjectAnalyzerStage(name="subject_analyzer"))
+        if planner_stage_factory:
+            stages.append(planner_stage_factory())
         stages.extend(
             [
-                SubjectAnalyzerStage(name="subject_analyzer"),
                 director_stage_factory(),
                 keyframe_stage_factory(),
                 ParallelSceneClipGeneratorStage(name="parallel_scene_generator"),

@@ -1,4 +1,4 @@
-# Step Through Photos (v0.5.0)
+# Step Through Photos (v0.6.0)
 
 Turn an ordered sequence of photos of a person into a single, seamless cinematic video. Upload photos, drag to order them, click directly on the person in each photo, and watch **Step Through Photos** animate that person moving naturally through each scene and transitioning into the next photo — generating every photo pair **in parallel** and stitching them into one continuous video.
 
@@ -39,7 +39,7 @@ flowchart LR
 
 Workflows are registered in [`step_through_agent/workflows/registry.py`](step_through_agent/workflows/registry.py) and exposed automatically via `GET /api/workflows`:
 
-1. **`frozen_world_walkthrough` (Adaptive Continuous Walkthrough — primary UI workflow)** — Unobstructed photos flow in a single unbroken 6–8s Omni 1.2 shot combining 3D environment reshaping and grounded organic wardrobe/prop morphing; seated photos behind tables automatically insert a match-cut **Nano Banana 3** obstacle-clearance step to prevent furniture clipping. Features frozen-world tableau locking on all scenes, Best-of-N full-MP4 Gemini 4 Neon QA + positive prompt rewriting, velocity-matched boundary trimming, zero-drift `0.33s` photographic camera flashes + warm room-tone audio continuity, subtle 35mm film-grain unification, and a post-stitch **Holistic Director Critic** self-healing stage.
+1. **`frozen_world_walkthrough` (Threshold Walkthrough · Edge-Inward 3D Morph — primary UI workflow)** — A dedicated **Gemini 4 Neon Threshold Transition Planner** inspects every consecutive photo pair to contemplate the best walking direction (forward, lateral, diagonal, or into depth), matching Steadicam move, outer-edge-inward enveloping destination architecture, receding doorway/threshold opening behind the subject, and synchronized **parallel character look morph**. Seated photos behind tables automatically insert a match-cut **Nano Banana 3** obstacle-clearance step. Verified by Best-of-N full-MP4 QA + positive prompt rewriting, velocity-matched trims, zero-drift `0.33s` photographic camera flashes + warm room-tone audio continuity, 35mm film-grain unification, and a post-stitch **Holistic Director Critic** self-healing stage.
 2. **`direct_pair_transition` (Legacy Backend Compatibility)** — Retained in the backend workflow registry for backward compatibility with existing API callers and saved projects (hidden from the Studio UI).
 
 To add a custom workflow or swap agents, define a `WorkflowSpec` in `step_through_agent/workflows/` and call `register_workflow(...)`.

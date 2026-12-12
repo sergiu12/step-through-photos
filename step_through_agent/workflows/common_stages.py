@@ -20,6 +20,7 @@ from step_through_agent.prompts import (
     HOLISTIC_DIRECTOR_CRITIC_PROMPT,
     POSITIVE_PROMPT_REWRITER_PROMPT,
     SUBJECT_ANALYZER_PROMPT,
+    THRESHOLD_TRANSITION_PLANNER_PROMPT,
     VISUAL_QA_CRITIC_PROMPT,
 )
 from step_through_agent.schemas import (
@@ -27,6 +28,7 @@ from step_through_agent.schemas import (
     HolisticVideoReview,
     ProjectState,
     SubjectProfile,
+    ThresholdTransitionPlan,
 )
 from step_through_agent.tools.genai_client import create_genai_client, run_with_retry
 from step_through_agent.tools.image_prep import draw_pin_overlay
@@ -83,6 +85,88 @@ async def analyze_subject_with_gemini4(
 
     resp = await run_with_retry(_call, attempts=3, label="gemini4_subject_analyzer")
     return SubjectProfile.model_validate_json(resp.text)
+
+
+async def plan_threshold_transitions_with_gemini4(
+    project: ProjectState, storage: StorageBackend, settings: Settings
+) -> ThresholdTransitionPlan:
+    """Use Gemini 4 Neon to contemplate bespoke Edge-Inward Threshold + Parallel Look Morph blueprints."""
+    client = create_genai_client(settings)
+    ordered = sorted(project.photos, key=lambda p: p.order_index)
+    analysis_by_id = (
+        {a.photo_id: a for a in project.subject_profile.photos}
+        if project.subject_profile
+        else {}
+    )
+    subject_name = (
+        project.subject_profile.subject_name
+        if project.subject_profile
+        else (project.config.subject_name or "the subject")
+    )
+
+    parts: list[types.Part] = [
+        types.Part(
+            text=(
+                f"Subject: {subject_name}\n"
+                f"Total ordered photos: {len(ordered)} ({len(ordered) - 1} consecutive transitions).\n"
+                "Contemplate each consecutive photo pair below and design the exact walking direction, "
+                "Steadicam move, outer-edge-inward enveloping elements, receding threshold opening "
+                "motif, and parallel character wardrobe/look morph beats."
+            )
+        )
+    ]
+
+    for idx, photo in enumerate(ordered):
+        raw_bytes = storage.read_bytes(photo.storage_key)
+        analysis = analysis_by_id.get(photo.id)
+        summary = (
+            f"Photo {idx + 1} (photo_id={photo.id}): "
+            f"scene='{analysis.scene_description}', "
+            f"look='{analysis.appearance_traits}', "
+            f"exit_path='{analysis.exit_path_description}', "
+            f"entry_path='{analysis.entry_path_description}', "
+            f"seated_behind_obstacle={analysis.seated_behind_obstacle}"
+            if analysis
+            else f"Photo {idx + 1} (photo_id={photo.id})"
+        )
+        parts.append(types.Part(text=summary))
+        parts.append(types.Part.from_bytes(data=raw_bytes, mime_type="image/jpeg"))
+
+    pair_list = "\n".join(
+        f"- pair_index={i}: origin_photo_id={ordered[i].id} (Photo {i + 1}) -> "
+        f"target_photo_id={ordered[i + 1].id} (Photo {i + 2})"
+        for i in range(len(ordered) - 1)
+    )
+    parts.append(
+        types.Part(
+            text=(
+                f"Required pair blueprints:\n{pair_list}\n"
+                "Return ONLY valid JSON matching ThresholdTransitionPlan."
+            )
+        )
+    )
+
+    def _call() -> Any:
+        return client.models.generate_content(
+            model=settings.reasoning_model,
+            contents=parts,
+            config=types.GenerateContentConfig(
+                system_instruction=THRESHOLD_TRANSITION_PLANNER_PROMPT,
+                response_mime_type="application/json",
+                response_schema=ThresholdTransitionPlan,
+                temperature=0.25,
+            ),
+        )
+
+    resp = await run_with_retry(_call, attempts=3, label="gemini4_threshold_planner")
+    plan = ThresholdTransitionPlan.model_validate_json(resp.text)
+    # Normalize pair_index and photo IDs to guarantee exact alignment
+    for i, bp in enumerate(plan.blueprints):
+        if i < len(ordered) - 1:
+            bp.pair_index = i
+            bp.origin_photo_id = ordered[i].id
+            bp.target_photo_id = ordered[i + 1].id
+    return plan
 
 
 async def evaluate_clip_qa_with_gemini4(
@@ -319,6 +403,55 @@ class SubjectAnalyzerStage(BaseAgent):
         profile = await analyze_subject_with_gemini4(project, storage, settings)
         project.subject_profile = profile
         msg = f"Identified subject '{profile.subject_name}': {profile.identity_summary}"
+        await save_and_notify(ctx, project, storage, callback, msg)
+        yield text_event(self.name, msg)
+
+
+class ThresholdTransitionPlannerStage(BaseAgent):
+    """ADK Stage: Contemplate per-pair Edge-Inward Threshold + Parallel Look Morph blueprints with Gemini 4 Neon."""
+
+    async def _run_async_impl(
+        self, ctx: InvocationContext
+    ) -> AsyncGenerator[Event, None]:
+        storage, callback, settings = get_runtime(ctx)
+        project = load_project(ctx, storage)
+        ordered = sorted(project.photos, key=lambda p: p.order_index)
+        expected_pairs = [
+            (ordered[i].id, ordered[i + 1].id) for i in range(len(ordered) - 1)
+        ]
+
+        # Resume optimization: reuse saved threshold blueprints if all photo pairs match
+        if (
+            project.threshold_plan is not None
+            and [
+                (bp.origin_photo_id, bp.target_photo_id)
+                for bp in project.threshold_plan.blueprints
+            ]
+            == expected_pairs
+        ):
+            msg = (
+                f"Resuming with saved edge-inward threshold blueprints "
+                f"({len(project.threshold_plan.blueprints)} pairs)."
+            )
+            await save_and_notify(ctx, project, storage, callback, msg)
+            yield text_event(self.name, msg)
+            return
+
+        project.status = "directing"
+        await save_and_notify(
+            ctx,
+            project,
+            storage,
+            callback,
+            f"Contemplating edge-inward threshold transitions & parallel character morphs for {len(expected_pairs)} photo pairs with {settings.reasoning_model}...",
+        )
+        t_plan = await plan_threshold_transitions_with_gemini4(project, storage, settings)
+        project.threshold_plan = t_plan
+        directions_preview = ", ".join(
+            f"P{bp.pair_index + 1}→P{bp.pair_index + 2} ({bp.walk_direction})"
+            for bp in t_plan.blueprints
+        )
+        msg = f"Threshold transition blueprints ready: {directions_preview}."
         await save_and_notify(ctx, project, storage, callback, msg)
         yield text_event(self.name, msg)
 

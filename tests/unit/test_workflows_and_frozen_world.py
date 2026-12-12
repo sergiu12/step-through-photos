@@ -19,11 +19,13 @@ from step_through_agent.schemas import (
     HolisticVideoReview,
     KeyframeSpec,
     PairPlan,
+    PairThresholdBlueprint,
     PhotoAnalysis,
     PhotoItem,
     StoryboardPlan,
     SubjectPin,
     SubjectProfile,
+    ThresholdTransitionPlan,
     WorkflowMetadata,
 )
 from step_through_agent.tools.storage import LocalStorage
@@ -299,11 +301,31 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
 
     sample_jpg = storage.read_bytes(p0.storage_key)
     clip_bytes = _synthetic_mp4_bytes(tmp_path, "clip", "navy")
+    fake_threshold_plan = ThresholdTransitionPlan(
+        overall_visual_motif="Outer-edge-inward enveloping threshold reveals with parallel wardrobe morphs.",
+        blueprints=[
+            PairThresholdBlueprint(
+                pair_index=0,
+                origin_photo_id=p0.id,
+                target_photo_id=p1.id,
+                walk_direction="lateral_left_to_right",
+                camera_move="smooth lateral Steadicam truck right",
+                enveloping_elements="warm ochre bistro walls, brass sconces, and wood floor planks",
+                threshold_opening_motif="an open string-lit wooden doorway",
+                parallel_character_morph_beats="Daniel's navy suit organically morphs into his charcoal bistro shirt",
+                spatial_reasoning="Lateral aisle connects Photo 1 to Photo 2 smoothly.",
+            )
+        ],
+    )
 
     with (
         patch(
             "step_through_agent.workflows.common_stages.analyze_subject_with_gemini4",
             new=AsyncMock(return_value=fake_profile),
+        ),
+        patch(
+            "step_through_agent.workflows.common_stages.plan_threshold_transitions_with_gemini4",
+            new=AsyncMock(return_value=fake_threshold_plan),
         ),
         patch(
             "step_through_agent.workflows.frozen_world._direct_frozen_world_story",
@@ -321,6 +343,8 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
         result = await run_pipeline_for_project(project, storage=storage)
 
     assert result.status == "completed"
+    assert result.threshold_plan is not None
+    assert result.threshold_plan.blueprints[0].walk_direction == "lateral_left_to_right"
     assert result.started_at is not None
     assert result.completed_at is not None
     assert result.elapsed_sec is not None and result.elapsed_sec >= 0.0
@@ -352,14 +376,16 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
     detected = restarted_manager.get_project(project.id)
     assert detected.stalled is True
 
-    # Resuming must skip subject analysis, story director, clearance keyframe, AND already-ready clip 0
+    # Resuming must skip subject analysis, threshold planner, story director, clearance keyframe, AND clip 0
     analyze_mock = AsyncMock()
+    planner_mock = AsyncMock()
     director_mock = AsyncMock()
     nb3_mock = AsyncMock()
     omni_mock = AsyncMock(return_value=(clip_bytes, "gemini-omni-1.2-flash"))
 
     with (
         patch("step_through_agent.workflows.common_stages.analyze_subject_with_gemini4", new=analyze_mock),
+        patch("step_through_agent.workflows.common_stages.plan_threshold_transitions_with_gemini4", new=planner_mock),
         patch("step_through_agent.workflows.frozen_world._direct_frozen_world_story", new=director_mock),
         patch("step_through_agent.workflows.frozen_world.generate_staging_keyframe_nb3", new=nb3_mock),
         patch("step_through_agent.workflows.common_stages.generate_pair_clip_omni", new=omni_mock),
@@ -368,6 +394,7 @@ async def test_frozen_world_pipeline_end_to_end_mocked_models_real_adk_and_ffmpe
 
     assert resumed.status == "completed"
     assert analyze_mock.call_count == 0
+    assert planner_mock.call_count == 0
     assert director_mock.call_count == 0
     assert nb3_mock.call_count == 0
     assert omni_mock.call_count == 1  # ONLY the 1 remaining scene was generated!
@@ -479,11 +506,30 @@ async def test_full_video_qa_and_positive_prompt_rewriter_loop(tmp_path: Path, q
             targeted_rewrite_instruction="",
         )
     )
+    fake_threshold_qa = ThresholdTransitionPlan(
+        overall_visual_motif="Edge-inward threshold reveal.",
+        blueprints=[
+            PairThresholdBlueprint(
+                pair_index=0,
+                origin_photo_id=p0.id,
+                target_photo_id=p1.id,
+                walk_direction="forward_toward_camera",
+                camera_move="reverse-dolly tracking",
+                enveloping_elements="warm bistro walls and floor",
+                threshold_opening_motif="open doorway",
+                parallel_character_morph_beats="suit morphs into shirt",
+            )
+        ],
+    )
 
     with (
         patch(
             "step_through_agent.workflows.common_stages.analyze_subject_with_gemini4",
             new=AsyncMock(return_value=fake_profile),
+        ),
+        patch(
+            "step_through_agent.workflows.common_stages.plan_threshold_transitions_with_gemini4",
+            new=AsyncMock(return_value=fake_threshold_qa),
         ),
         patch(
             "step_through_agent.workflows.frozen_world._direct_frozen_world_story",

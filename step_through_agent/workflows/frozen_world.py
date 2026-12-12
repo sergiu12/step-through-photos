@@ -53,21 +53,22 @@ from step_through_agent.workflows.base import (
     save_and_notify,
     text_event,
 )
+from step_through_agent.workflows.common_stages import ThresholdTransitionPlannerStage
 
 WORKFLOW_ID = "frozen_world_walkthrough"
 
 METADATA = WorkflowMetadata(
     id=WORKFLOW_ID,
-    name="Adaptive Continuous Walkthrough",
-    tagline="Unbroken forward flow · obstacle-aware exits · unified 3D world & look morph · 0.33s camera flash",
+    name="Threshold Walkthrough · Edge-Inward 3D Morph",
+    tagline="Outer-edge enveloping threshold reveals · parallel character morph · obstacle-aware exits · 0.33s flash",
     description=(
-        "Generalized for any photo sequence and any person: keeps bystanders frozen like living "
-        "photographs while ONLY the pinned subject moves continuously forward. Unobstructed photos "
-        "flow in a single unbroken 6–8s Omni 1.2 shot combining 3D environment and wardrobe morphing; "
-        "seated photos behind tables automatically insert a match-cut Nano Banana 3 obstacle-clearance "
-        "step to prevent furniture clipping. Verified by Best-of-N full-video QA, positive prompt "
-        "rewriting, zero-drift 0.33s camera flashes, 35mm grain unification, and a post-stitch "
-        "Holistic Director Critic."
+        "Generalized for any photo sequence and any person: a dedicated Gemini 4 Neon Threshold "
+        "Transition Planner inspects every consecutive photo pair to design a tailored walking "
+        "direction, Steadicam move, outer-edge-inward enveloping destination architecture, receding "
+        "threshold doorway/opening, and parallel organic character look morph. Seated photos behind "
+        "tables automatically insert a match-cut Nano Banana 3 obstacle-clearance step. Verified by "
+        "Best-of-N full-video QA, positive prompt rewriting, zero-drift 0.33s camera flashes, 35mm "
+        "grain unification, and a post-stitch Holistic Director Critic."
     ),
     image_model="gemini-nano-banana-3",
     video_model="gemini-omni-1.2-flash",
@@ -75,7 +76,8 @@ METADATA = WorkflowMetadata(
     visible_in_ui=True,
     stages=[
         "Subject, Obstacle & Scale Analyzer (Gemini 4 Neon)",
-        "Adaptive Continuous-Flow Director (Gemini 4 Hydrogen)",
+        "Edge-Inward Threshold Transition Planner (Gemini 4 Neon)",
+        "Continuous-Flow Story Director (Gemini 4 Hydrogen)",
         "Match-Cut Obstacle-Clearance Keyframes + QA (Nano Banana 3)",
         "Parallel Omni 1.2 Render + Best-of-N Full-Video QA & Positive Rewriting",
         "Zero-Drift Stitch + 0.33s Camera Flash + 35mm Grain Unification",
@@ -220,6 +222,11 @@ async def _direct_frozen_world_story(
             "clip_duration_sec": project.config.clip_duration_sec,
             "style_prompt": project.config.style_prompt,
             "subject_profile": project.subject_profile.model_dump(mode="json"),
+            "threshold_plan": (
+                project.threshold_plan.model_dump(mode="json")
+                if project.threshold_plan
+                else None
+            ),
             "required_keyframes": req_keyframes,
             "required_scene_chain": scene_skeletons,
         },
@@ -292,6 +299,11 @@ async def _direct_frozen_world_story(
     )
 
     plan_by_idx = {p.pair_index: p for p in plan.pair_plans}
+    bp_by_pair = (
+        {(bp.origin_photo_id, bp.target_photo_id): bp for bp in project.threshold_plan.blueprints}
+        if project.threshold_plan
+        else {}
+    )
     final_scenes: list[PairPlan] = []
     for sk in scene_skeletons:
         idx = sk["pair_index"]
@@ -332,15 +344,30 @@ async def _direct_frozen_world_story(
                     f"with them. {affirmative_tableau_guard} Subtle chair scrape, footsteps, and steady room tone."
                 )
             else:
-                vp = (
-                    f"{subject} strides continuously forward with steady unbroken momentum along "
-                    f"{entry_path} as a motivated Steadicam orbital tracking shot glides smoothly "
-                    "alongside them. In solid 3D space around the walking subject, the architecture, "
-                    "lighting, and atmosphere reshape organically into the destination setting while "
-                    "their clothing, hair, and held items evolve naturally in realistic daylight "
-                    f"into their exact final pose. {affirmative_tableau_guard} Continuous footsteps "
-                    "and smoothly blending ambient room tone."
-                )
+                bp = bp_by_pair.get((sk["origin_photo_id"], sk["target_photo_id"]))
+                if bp is not None:
+                    vp = (
+                        f"Use the first image as the starting frame and the second image as the "
+                        f"final frame. {subject} walks smoothly ({bp.walk_direction.replace('_', ' ')}) "
+                        f"tracked by a {bp.camera_move}. As they stride forward, {bp.enveloping_elements} "
+                        f"naturally envelop the frame from the outer edges inward, turning the origin "
+                        f"scene into the receding view through {bp.threshold_opening_motif} behind "
+                        f"the walking subject as they step seamlessly across the threshold into the "
+                        f"new space. In parallel as they cross the threshold, {bp.parallel_character_morph_beats}. "
+                        f"{affirmative_tableau_guard} Continuous footsteps and smoothly blending ambient room tone."
+                    )
+                else:
+                    vp = (
+                        f"Use the first image as the starting frame and the second image as the "
+                        f"final frame. {subject} strides smoothly along {entry_path} tracked by a "
+                        "steady Steadicam. The architecture, walls, floor, and lighting of the "
+                        "destination environment naturally envelop the frame from the outer edges "
+                        "inward, turning the origin scene into the receding view through an open "
+                        "doorway behind the walking subject as they step across the threshold into "
+                        "the new space while their clothing, hair, and props morph organically in "
+                        f"natural light into their exact final pose. {affirmative_tableau_guard} "
+                        "Continuous footsteps and smoothly blending ambient room tone."
+                    )
             final_scenes.append(
                 PairPlan(
                     pair_index=idx,
@@ -549,6 +576,9 @@ class NanoBanana3KeyframeStage(BaseAgent):
 
 FROZEN_WORLD_WORKFLOW = create_workflow_from_template(
     metadata=METADATA,
+    planner_stage_factory=lambda: ThresholdTransitionPlannerStage(
+        name="threshold_transition_planner"
+    ),
     director_stage_factory=lambda: FrozenWorldStoryDirectorStage(name="frozen_world_story_director"),
     keyframe_stage_factory=lambda: NanoBanana3KeyframeStage(name="nano_banana_3_keyframes"),
     agent_name="frozen_world_walkthrough_pipeline",

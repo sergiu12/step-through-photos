@@ -162,6 +162,55 @@ class SubjectProfile(BaseModel):
     photos: list[PhotoAnalysis]
 
 
+class PairThresholdBlueprint(BaseModel):
+    """Contemplated per-pair blueprint for the signature Edge-Inward Threshold Reveal + Parallel Look Morph."""
+
+    pair_index: int = Field(..., description="0-based index of the photo pair (Photo i -> Photo i+1).")
+    origin_photo_id: str
+    target_photo_id: str
+    walk_direction: Literal[
+        "forward_toward_camera",
+        "lateral_left_to_right",
+        "lateral_right_to_left",
+        "diagonal_forward_left",
+        "diagonal_forward_right",
+        "push_forward_into_depth",
+    ] = Field(
+        default="forward_toward_camera",
+        description="Natural walking direction that fits both photos' spatial geometry.",
+    )
+    camera_move: str = Field(
+        ...,
+        description="Matching Steadicam camera trajectory (e.g. 'smooth reverse-dolly tracking', 'lateral Steadicam truck right', 'diagonal follow-cam arc').",
+    )
+    enveloping_elements: str = Field(
+        ...,
+        description="Specific walls, floor, ceiling, foliage, lighting, and foreground surfaces of Photo i+1 that naturally envelop the frame from the outer edges inward.",
+    )
+    threshold_opening_motif: str = Field(
+        ...,
+        description="The physical doorway, archway, window, canopy gap, or natural opening through which Photo i recedes behind the walking subject.",
+    )
+    parallel_character_morph_beats: str = Field(
+        ...,
+        description="Synchronized beats describing how the subject's clothing, hair, facial hair, hat, and held props organically morph into Photo i+1's look IN PARALLEL while crossing the threshold.",
+    )
+    spatial_reasoning: str = Field(
+        default="",
+        description="Brief director contemplation of why this direction, edge-inward enveloping geometry, and threshold motif fit these two exact photos.",
+    )
+
+
+class ThresholdTransitionPlan(BaseModel):
+    """Complete pair-by-pair transition contemplation produced by ThresholdTransitionPlannerStage."""
+
+    overall_visual_motif: str = Field(
+        default="",
+        description="Cohesive visual thread unifying the threshold reveals across the full sequence.",
+    )
+    blueprints: list[PairThresholdBlueprint] = Field(default_factory=list)
+
+
 class FramePrepDecision(BaseModel):
     """Per-photo decision on whether Nano Banana framing is needed and which tier to use."""
 
@@ -263,6 +312,7 @@ class ClipQAResult(BaseModel):
     no_obstacle_clipping: bool = True
     camera_follows_subject: bool = True
     clean_morph_not_dissolve: bool = True
+    edge_inward_threshold_reveal: bool = True
     consistent_grounded_style: bool = True
     clean_phase_separation: bool = True
     subject_animated_correctly: bool = True
@@ -348,6 +398,7 @@ class ProjectState(BaseModel):
     config: GenerationConfig = Field(default_factory=GenerationConfig)
     photos: list[PhotoItem] = Field(default_factory=list)
     subject_profile: SubjectProfile | None = None
+    threshold_plan: ThresholdTransitionPlan | None = None
     storyboard: StoryboardPlan | None = None
     pairs: list[PairProgress] = Field(default_factory=list)
     final_video_key: str | None = None
